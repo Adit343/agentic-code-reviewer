@@ -24,7 +24,8 @@ export async function executeReviewPipeline(
   reviewId: string,
   repositorySource: string,
   provider: 'github' | 'gitlab' | 'url' | 'local',
-  requestedCommitSha?: string
+  requestedCommitSha?: string,
+  requestedBranch?: string
 ): Promise<ReviewState> {
   const startTime = Date.now();
   const signal = registerRun(reviewId);
@@ -41,7 +42,7 @@ export async function executeReviewPipeline(
 
   try {
     // Step 3: Acquire repo
-    const acqResult = await raceCancel(signal, acquireRepository(repositorySource, provider, requestedCommitSha, workspace.path));
+    const acqResult = await raceCancel(signal, acquireRepository(repositorySource, provider, requestedCommitSha, workspace.path, requestedBranch));
 
     // Step 4: Compute diff if parent exists
     const diffResult = await raceCancel(signal, computeGitDiff(workspace.path, acqResult.commitSha, acqResult.parentSha));

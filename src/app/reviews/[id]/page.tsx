@@ -30,8 +30,10 @@ import {
   Wrench,
   Repeat,
   Square,
+  GitBranch,
 } from 'lucide-react';
 import Link from 'next/link';
+import { formatDateTime, formatDateTimeFull } from '@/lib/format';
 import { useRouter } from 'next/navigation';
 
 import { ExportDropdown } from '@/components/ExportDropdown';
@@ -289,8 +291,27 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
                     {review.commitSha.slice(0, 8)}
                   </span>
                 )}
+                {review?.branch && (
+                  <span
+                    className="inline-flex max-w-[18rem] items-center gap-1 rounded-md bg-zinc-800 px-2 py-0.5 font-mono text-xs text-zinc-300"
+                    title={`Branch: ${review.branch}`}
+                  >
+                    <GitBranch className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden />
+                    <span className="truncate">{review.branch}</span>
+                  </span>
+                )}
               </div>
-              <p className="text-xs text-zinc-400 font-mono mt-1 break-all">{reviewId}</p>
+              <p className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-zinc-400">
+                <span className="font-mono break-all">{reviewId}</span>
+                {review?.createdAt && (
+                  <time
+                    dateTime={review.createdAt}
+                    title={`Started ${formatDateTimeFull(review.createdAt)}${review.completedAt ? `\nFinished ${formatDateTimeFull(review.completedAt)}` : ''}`}
+                  >
+                    {formatDateTime(review.createdAt)}
+                  </time>
+                )}
+              </p>
             </div>
           </div>
 

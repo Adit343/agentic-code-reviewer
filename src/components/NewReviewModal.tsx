@@ -11,7 +11,7 @@ export function NewReviewModal({ isOpen, onClose }: { isOpen: boolean; onClose: 
   const [provider, setProvider] = useState<'github' | 'gitlab' | 'url' | 'local'>('local');
   const [source, setSource] = useState('');
   const [commitSha, setCommitSha] = useState('');
-  const [branch, setBranch] = useState('main');
+  const [branch, setBranch] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -173,13 +173,13 @@ export function NewReviewModal({ isOpen, onClose }: { isOpen: boolean; onClose: 
             </div>
             <div>
               <label className="block text-xs font-medium text-zinc-400 mb-2">
-                Branch
+                Branch (optional)
               </label>
               <input
                 type="text"
                 value={branch}
                 onChange={(e) => setBranch(e.target.value)}
-                placeholder="main"
+                placeholder="Current / default branch"
                 className="w-full rounded-lg border border-zinc-800 bg-zinc-950 px-4 py-3 text-sm text-zinc-50 placeholder-zinc-600 focus:border-indigo-500 focus:outline-none font-mono"
               />
             </div>

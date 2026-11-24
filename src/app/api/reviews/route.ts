@@ -49,7 +49,7 @@ export async function POST(req: NextRequest) {
     await storage.createReview(review);
 
     // Trigger async execution of review pipeline
-    executeReviewPipeline(reviewId, validated.repositorySource, validated.provider, validated.commitSha).catch((err) => {
+    executeReviewPipeline(reviewId, validated.repositorySource, validated.provider, validated.commitSha, validated.branch).catch((err) => {
       if (err instanceof ReviewCancelledError) return;
       console.error(`Review job ${reviewId} failed:`, err);
     });

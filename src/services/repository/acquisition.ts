@@ -1,6 +1,7 @@
 import fs from 'fs/promises';
 import path from 'path';
 import simpleGit, { SimpleGit } from 'simple-git';
+import { spawn, execFile } from 'child_process';
 
 export interface AcquisitionResult {
   workspacePath: string;
@@ -229,12 +230,71 @@ export async function validateRepositoryExistence(
   return { valid: true };
 }
 
+/** True when `git <args>` exits 0. Used for yes/no checks, since simple-git does not throw on a silent non-zero exit. */
+function gitSucceeds(repoRoot: string, args: string[]): Promise<boolean> {
+  return new Promise((resolve) => {
+    execFile('git', ['-C', repoRoot, ...args], (err) => resolve(!err));
+  });
+}
+
+/** Conservative git branch-name check. Also keeps a branch from ever being read as a command-line flag. */
+export function validateBranchName(name: string): boolean {
+  return /^[A-Za-z0-9_][A-Za-z0-9_./@+-]*$/.test(name) && !name.includes('..') && !name.endsWith('/') && !name.endsWith('.lock');
+}
+
+/** Resolves a branch to a ref in a local repo (local branch first, then origin's), or explains what exists. */
+async function resolveBranchRef(git: SimpleGit, repoRoot: string, branch: string, source: string): Promise<string> {
+  for (const ref of [`refs/heads/${branch}`, `refs/remotes/origin/${branch}`]) {
+    if (await gitSucceeds(repoRoot, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`])) return ref;
+  }
+  let available = '';
+  try {
+    const all = (await git.branch(['-a'])).all
+      .map((b) => b.replace(/^remotes\/origin\//, ''))
+      .filter((b) => !b.startsWith('HEAD'));
+    available = ` Available branches: ${Array.from(new Set(all)).slice(0, 15).join(', ') || 'none'}.`;
+  } catch {
+    // listing is a courtesy only
+  }
+  throw new Error(`Branch "${branch}" was not found in "${source}".${available}`);
+}
+
+/** Writes the committed tree of `treeish` into `dest` without touching the repository's working directory. */
+function exportTree(repoRoot: string, treeish: string, dest: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const archive = spawn('git', ['-C', repoRoot, 'archive', '--format=tar', treeish], { stdio: ['ignore', 'pipe', 'pipe'] });
+    const extract = spawn('tar', ['-x', '-C', dest], { stdio: ['pipe', 'ignore', 'pipe'] });
+    let err = '';
+    archive.stderr.on('data', (d) => (err += d));
+    extract.stderr.on('data', (d) => (err += d));
+    archive.stdout.pipe(extract.stdin);
+    const codes: Record<string, number | null> = {};
+    const done = (who: string) => (code: number | null) => {
+      codes[who] = code;
+      if (codes.archive !== undefined && codes.extract !== undefined) {
+        if (codes.archive === 0 && codes.extract === 0) resolve();
+        else reject(new Error(`Could not read the requested revision: ${err.trim().slice(0, 200) || 'git archive failed'}`));
+      }
+    };
+    archive.on('error', reject);
+    extract.on('error', reject);
+    archive.on('close', done('archive'));
+    extract.on('close', done('extract'));
+  });
+}
+
 export async function acquireRepository(
   source: string,
   provider: 'github' | 'gitlab' | 'url' | 'local',
   requestedCommitSha: string | undefined,
-  destinationWorkspace: string
+  destinationWorkspace: string,
+  requestedBranch?: string
 ): Promise<AcquisitionResult> {
+  const wantedBranch = requestedBranch?.trim() || undefined;
+  if (wantedBranch && !validateBranchName(wantedBranch)) {
+    throw new Error(`Invalid branch name: "${wantedBranch}".`);
+  }
+
   const git: SimpleGit = simpleGit({ baseDir: destinationWorkspace, unsafe: { allowUnsafeEditor: true } });
 
   if (provider === 'local') {
@@ -262,6 +322,47 @@ export async function acquireRepository(
       }
     } catch {
       // not a git repo or git unavailable — branch stays unknown
+    }
+
+    const wantsCommit = !!requestedCommitSha && requestedCommitSha !== 'HEAD';
+    if (wantsCommit && !validateSha(requestedCommitSha!)) {
+      throw new Error(`Invalid commit SHA format: ${requestedCommitSha}. Must be a 7-40 hex character hash or HEAD.`);
+    }
+
+    // A branch other than the checked-out one, or a specific commit, must come from git itself:
+    // the working directory only ever holds the current checkout.
+    if (wantedBranch || wantsCommit) {
+      const sourceGit = simpleGit({ baseDir: canonicalPath });
+      if (!(await sourceGit.checkIsRepo())) {
+        throw new Error(`"${source}" is not a git repository, so a branch or commit cannot be selected. Leave them blank to scan the folder as it is.`);
+      }
+      const onSelectedBranch = !!wantedBranch && wantedBranch === sourceBranch && !wantsCommit;
+      if (!onSelectedBranch) {
+        const branchRef = wantedBranch ? await resolveBranchRef(sourceGit, canonicalPath, wantedBranch, source) : undefined;
+        let ref = branchRef;
+        if (wantsCommit) {
+          if (!(await gitSucceeds(canonicalPath, ['rev-parse', '--verify', '--quiet', `${requestedCommitSha}^{commit}`]))) {
+            throw new Error(`Commit revision "${requestedCommitSha}" does not exist in local repository.`);
+          }
+          if (branchRef && !(await gitSucceeds(canonicalPath, ['merge-base', '--is-ancestor', requestedCommitSha!, branchRef]))) {
+            throw new Error(`Commit ${requestedCommitSha} is not on branch "${wantedBranch}".`);
+          }
+          ref = requestedCommitSha;
+        }
+        // Archive from the folder that was selected, which may be a subdirectory of the repo.
+        const prefix = (await sourceGit.revparse(['--show-prefix'])).trim();
+        const treeish = prefix ? `${ref}:${prefix}` : ref!;
+        const repoTop = canonicalPath;
+        await exportTree(repoTop, treeish, destinationWorkspace);
+        const sha = (await sourceGit.revparse([`${ref}^{commit}`])).trim();
+        let parent: string | undefined;
+        try {
+          parent = (await sourceGit.revparse([`${sha}^`])).trim() || undefined;
+        } catch {
+          parent = undefined; // root commit
+        }
+        return { workspacePath: destinationWorkspace, commitSha: sha, parentSha: parent, branch: wantedBranch || sourceBranch, filesCount: 0 };
+      }
     }
 
     // Copy repository contents into isolated workspace
@@ -330,6 +431,17 @@ export async function acquireRepository(
       }
     }
 
+    if (!isGitRepo && sourceBranch) {
+      // The copy excludes .git, so read the commit being scanned from the real repository.
+      try {
+        const sourceGit = simpleGit({ baseDir: canonicalPath });
+        commitSha = (await sourceGit.revparse(['HEAD'])).trim();
+        parentSha = (await sourceGit.revparse(['HEAD^'])).trim() || undefined;
+      } catch {
+        // root commit or unreadable history: keep what we have
+      }
+    }
+
     return {
       workspacePath: destinationWorkspace,
       commitSha: commitSha.slice(0, 40),
@@ -361,9 +473,12 @@ export async function acquireRepository(
 
     const hostGit = simpleGit({ unsafe: { allowUnsafeEditor: true } }).env('GIT_TERMINAL_PROMPT', '0');
     try {
-      await hostGit.clone(cloneUrl, destinationWorkspace, ['--depth', '1', '--single-branch', '--no-tags']);
+      await hostGit.clone(cloneUrl, destinationWorkspace, ['--depth', '1', '--single-branch', '--no-tags', ...(wantedBranch ? ['--branch', wantedBranch] : [])]);
     } catch (gitErr: any) {
       const msg = gitErr.message || '';
+      if (wantedBranch && /Remote branch .* not found/i.test(msg)) {
+        throw new Error(`Branch "${wantedBranch}" was not found in "${source}". Check the spelling, or leave the branch blank to use the default branch.`);
+      }
       if (msg.includes('not found') || msg.includes('Repository not found') || msg.includes('fatal: repository')) {
         throw new Error(
           `Repository "${source}" was not found or is inaccessible. Please check for typos and verify that the repository exists and is public.`

@@ -11,10 +11,13 @@ import {
   ShieldAlert,
   Cpu,
   Search,
+  GitBranch,
+  Calendar,
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
 import Link from 'next/link';
+import { formatDateTime, formatDateTimeFull } from '@/lib/format';
 
 export default function DashboardPage() {
   const [reviews, setReviews] = useState<Review[]>([]);
@@ -129,9 +132,9 @@ export default function DashboardPage() {
             { label: 'Completed', value: completedReviews, tone: 'text-zinc-50' },
             { label: 'Findings', value: totalFindingsCount, tone: totalFindingsCount > 0 ? 'text-rose-400' : 'text-zinc-50' },
           ].map((stat) => (
-            <div key={stat.label} className="px-5 py-4">
-              <dt className="text-xs text-zinc-400">{stat.label}</dt>
-              <dd className={`mt-1 text-2xl font-semibold tabular-nums ${stat.tone}`}>{stat.value}</dd>
+            <div key={stat.label} className="flex items-center justify-between gap-4 px-5 py-4">
+              <dt className="text-sm text-zinc-400">{stat.label}</dt>
+              <dd className={`text-3xl sm:text-4xl font-semibold leading-none tabular-nums ${stat.tone}`}>{stat.value}</dd>
             </div>
           ))}
         </dl>
@@ -204,9 +207,27 @@ export default function DashboardPage() {
                         <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-zinc-800 text-zinc-300">
                           {rev.provider}
                         </span>
-                        <span className="text-xs font-mono text-zinc-400 bg-zinc-900 px-2 py-0.5 rounded-md border border-zinc-800">
+                        {rev.branch && (
+                          <span
+                            className="inline-flex max-w-[16rem] items-center gap-1 rounded-md border border-zinc-800 bg-zinc-900 px-2 py-0.5 font-mono text-xs text-zinc-300"
+                            title={`Branch: ${rev.branch}`}
+                          >
+                            <GitBranch className="h-3 w-3 shrink-0 text-zinc-500" aria-hidden />
+                            <span className="truncate">{rev.branch}</span>
+                          </span>
+                        )}
+                        <span className="text-xs font-mono text-zinc-400 bg-zinc-900 px-2 py-0.5 rounded-md border border-zinc-800" title="Commit">
                           {rev.commitSha.slice(0, 7)}
                         </span>
+                        {rev.createdAt && (
+                          <span
+                            className="inline-flex items-center gap-1 text-xs text-zinc-500"
+                            title={`Started ${formatDateTimeFull(rev.createdAt)}${rev.completedAt ? `\nFinished ${formatDateTimeFull(rev.completedAt)}` : ''}`}
+                          >
+                            <Calendar className="h-3 w-3" aria-hidden />
+                            <time dateTime={rev.createdAt}>{formatDateTime(rev.createdAt)}</time>
+                          </span>
+                        )}
                       </div>
                       {rev.status === 'failed' && rev.error ? (
                         <p className="text-xs text-rose-300 font-medium flex items-center gap-1.5 line-clamp-1">
