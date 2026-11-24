@@ -16,7 +16,9 @@ import {
   runVerificationAgent,
 } from './llmProvider';
 import { runFixGeneration } from './fixAgent';
+import { runModelVerification } from './verifier';
 import { storage } from '@/lib/storage';
+import { registerRun, unregisterRun, raceCancel, throwIfCancelled, ReviewCancelledError } from './cancellation';
 
 export async function executeReviewPipeline(
   reviewId: string,
@@ -25,6 +27,7 @@ export async function executeReviewPipeline(
   requestedCommitSha?: string
 ): Promise<ReviewState> {
   const startTime = Date.now();
+  const signal = registerRun(reviewId);
 
   // Step 1: Update Review status -> acquisition
   await storage.updateReview(reviewId, {
@@ -38,10 +41,11 @@ export async function executeReviewPipeline(
 
   try {
     // Step 3: Acquire repo
-    const acqResult = await acquireRepository(repositorySource, provider, requestedCommitSha, workspace.path);
+    const acqResult = await raceCancel(signal, acquireRepository(repositorySource, provider, requestedCommitSha, workspace.path));
 
     // Step 4: Compute diff if parent exists
-    const diffResult = await computeGitDiff(workspace.path, acqResult.commitSha, acqResult.parentSha);
+    const diffResult = await raceCancel(signal, computeGitDiff(workspace.path, acqResult.commitSha, acqResult.parentSha));
+    throwIfCancelled(signal);
 
     // Step 5: Fast single-pass snapshot
     await storage.updateReview(reviewId, {
@@ -64,12 +68,12 @@ export async function executeReviewPipeline(
       currentPhase: 'Running deterministic static and security analyzers...',
     });
 
-    const [codeIndex, staticFindings, qualityFindings, dependencyFindings] = await Promise.all([
+    const [codeIndex, staticFindings, qualityFindings, dependencyFindings] = await raceCancel(signal, Promise.all([
       buildCodeIndex(workspace.path, snapshot.files),
       runSemgrepAnalyzer(workspace.path, snapshot.files),
       runQualityAnalyzer(workspace.path, snapshot.files),
       runDependencyAnalyzer(workspace.path),
-    ]);
+    ]));
 
     const allStatic = [...staticFindings, ...qualityFindings];
 
@@ -108,12 +112,12 @@ export async function executeReviewPipeline(
       currentPhase: 'Running Security, Bug, Quality & Dependency AI agents...',
     });
 
-    const [secCandidates, bugCandidates, qualCandidates, depCandidates] = await Promise.all([
+    const [secCandidates, bugCandidates, qualCandidates, depCandidates] = await raceCancel(signal, Promise.all([
       runSecurityAgent(state, tools),
       runBugAgent(state, tools),
       runQualityAgent(state, tools),
       runDependencyAgent(state, tools),
-    ]);
+    ]));
 
     const rawCandidates = [...secCandidates, ...bugCandidates, ...qualCandidates, ...depCandidates];
 
@@ -135,12 +139,15 @@ export async function executeReviewPipeline(
     await storage.updateReview(reviewId, {
       status: 'verification',
       progressPercent: 80,
-      currentPhase: 'Verification agent cross-checking candidate findings for false positives...',
+      currentPhase: 'Reviewing each candidate finding in its code context to filter false positives...',
     });
 
-    const verificationResult = await runVerificationAgent(state.candidateFindings, tools);
-    state.verifiedFindings = verificationResult.verified;
-    state.rejectedFindings = verificationResult.rejected;
+    // Stage 1: cheap rule-based counter-evidence. Stage 2: model reviews what is left, in context.
+    const heuristicResult = await raceCancel(signal, runVerificationAgent(state.candidateFindings, tools));
+    const modelResult = await raceCancel(signal, runModelVerification(heuristicResult.verified, tools));
+    throwIfCancelled(signal);
+    state.verifiedFindings = modelResult.verified;
+    state.rejectedFindings = [...heuristicResult.rejected, ...modelResult.rejected];
 
     // Compute Review Summary
     const summary = computeReviewSummary(state.verifiedFindings, codeIndex.files.length);
@@ -162,6 +169,10 @@ export async function executeReviewPipeline(
 
     return state;
   } catch (err: any) {
+    if (err instanceof ReviewCancelledError) {
+      await storage.updateReview(reviewId, { status: 'cancelled', currentPhase: 'Cancelled by user.' });
+      throw err;
+    }
     const existing = await storage.getReview(reviewId);
     await storage.updateReview(reviewId, {
       status: 'failed',
@@ -171,6 +182,7 @@ export async function executeReviewPipeline(
     });
     throw err;
   } finally {
+    unregisterRun(reviewId);
     // Cleanup temporary workspace directory
     await workspace.cleanup();
   }

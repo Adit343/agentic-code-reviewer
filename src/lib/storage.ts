@@ -34,6 +34,8 @@ class StorageStore {
   async updateReview(id: string, updates: Partial<Review>): Promise<Review | null> {
     const existing = this.reviews.get(id);
     if (!existing) return null;
+    // A cancelled review is final: ignore late status updates from a pipeline that is winding down.
+    if (existing.status === 'cancelled' && updates.status && updates.status !== 'cancelled') return existing;
     const updated = { ...existing, ...updates, updatedAt: new Date().toISOString() };
     this.reviews.set(id, updated);
     return updated;

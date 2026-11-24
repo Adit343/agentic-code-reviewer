@@ -115,6 +115,16 @@ export async function runVerificationAgent(
         counterReasons.push('Found parameterized query indicator ($1 / prepare) in surrounding context.');
       }
 
+      // JSON-LD built with JSON.stringify and an escaped "<" is the standard safe way to embed structured data.
+      const safeJsonLd =
+        finding.rule === 'UNSAFE_INNER_HTML' &&
+        codeSnippet.includes('json.stringify') &&
+        (codeSnippet.includes('u003c') || codeSnippet.includes('ld+json'));
+      if (safeJsonLd) {
+        hasCounterEvidence = true;
+        counterReasons.push('Content is JSON.stringify output (JSON-LD) with "<" escaped, the standard safe pattern.');
+      }
+
       if (finding.rule === 'UNSAFE_INNER_HTML' && (codeSnippet.includes('dompurify') || codeSnippet.includes('sanitize'))) {
         hasCounterEvidence = true;
         counterReasons.push('Found DOMPurify / sanitize library invocation prior to dangerouslySetInnerHTML.');

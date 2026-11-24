@@ -1,4 +1,3 @@
-import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import { config } from '@/lib/config';
 import { Finding, FindingFix } from '@/types/domain';
 import { SnapshotFile } from '@/services/repository/snapshot';
@@ -7,10 +6,10 @@ import { introducesSyntaxErrors } from '@/services/fixes/verify';
 import { deterministicFix } from '@/services/fixes/deterministic';
 import { storage } from '@/lib/storage';
 import { parseLLMJsonArray } from './optimizationAgent';
+import { askModel } from './modelClient';
 
 const FINDINGS_PER_CALL = 10;
 const CONCURRENCY = 8;
-const MODEL_CALL_TIMEOUT_MS = 90_000;
 // Runs in the background after the review completes, so this is a safety net rather than a user-facing wait.
 const TOTAL_BUDGET_MS = 20 * 60_000;
 const FULL_FILE_LINE_LIMIT = 600;
@@ -74,38 +73,6 @@ ${issues}
 Return ONLY a raw JSON array (no prose, no code fences):
 [{"id": "<finding id>", "old_text": "...", "new_text": "...", "note": "one short sentence on what changed"}]
 Return [] if no finding can be fixed safely.`;
-}
-
-function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
-  let timer: ReturnType<typeof setTimeout>;
-  const timeout = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`Model call timed out after ${ms / 1000}s`)), ms);
-  });
-  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
-}
-
-async function askModel(prompt: string): Promise<string> {
-  const candidateModels = Array.from(
-    new Set([config.geminiModel, config.geminiChatModel, 'gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-flash-lite-latest'])
-  ).filter(Boolean);
-
-  let lastErr: any = null;
-  for (const modelName of candidateModels) {
-    try {
-      const model = new ChatGoogleGenerativeAI({ apiKey: config.geminiApiKey, model: modelName, temperature: 0 });
-      // The SDK does not reliably honour abort signals, so enforce the timeout ourselves.
-      const response = await withTimeout(model.invoke(prompt), MODEL_CALL_TIMEOUT_MS);
-      return typeof response.content === 'string'
-        ? response.content
-        : (response.content as any[]).map((c) => c.text || '').join('');
-    } catch (err: any) {
-      lastErr = err;
-      const msg = String(err?.message || '');
-      const retryable = /404|not found|ModelService|no longer available|429|Quota/i.test(msg);
-      if (!retryable) throw err;
-    }
-  }
-  throw lastErr || new Error('No Gemini model available for fix generation.');
 }
 
 /** Attaches `fix` to the finding only if it provably applies to the real file near the reported lines. */

@@ -2,40 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import { config } from '@/lib/config';
 import { storage } from '@/lib/storage';
-import path from 'path';
-
-// Score files by relevance to the user's question
-function selectRelevantFiles(
-  userMessage: string,
-  snapshotFiles: { relativePath: string; content: string }[],
-  findings: { file: string; severity: string }[],
-  maxFiles = 5,
-  maxCharsPerFile = 4000
-): { relativePath: string; content: string }[] {
-  const msgLower = userMessage.toLowerCase();
-  return snapshotFiles
-    .map((f) => {
-      let score = 0;
-      const basename = path.basename(f.relativePath).toLowerCase();
-      if (msgLower.includes(basename)) score += 15;
-      if (msgLower.includes(f.relativePath.toLowerCase())) score += 20;
-      const hasFinding = findings.find(fd =>
-        fd.file.includes(f.relativePath) || f.relativePath.includes(path.basename(fd.file))
-      );
-      if (hasFinding) score += 5;
-      if (['critical', 'high'].includes(hasFinding?.severity || '')) score += 5;
-      if (/fix|patch|how|explain/i.test(userMessage)) score += 2;
-      return { ...f, score };
-    })
-    .sort((a, b) => b.score - a.score)
-    .slice(0, maxFiles)
-    .map(f => ({
-      relativePath: f.relativePath,
-      content: f.content.length > maxCharsPerFile
-        ? f.content.slice(0, maxCharsPerFile) + '\n... [truncated]'
-        : f.content,
-    }));
-}
+import { retrieveChunks } from '@/services/rag/ragIndex';
 
 export async function POST(
   request: NextRequest,
@@ -69,14 +36,14 @@ export async function POST(
         })), null, 2)
       : 'No findings recorded for this review.';
 
-    // Build file context from snapshot
+    // RAG: retrieve the most relevant code chunks (embeddings + lexical hybrid)
     let fileSection = '';
     if (snapshot?.files.length) {
-      const relevant = selectRelevantFiles(message, snapshot.files, findings);
-      if (relevant.length > 0) {
-        fileSection = '\n\n## RELEVANT SOURCE FILES:\n' +
-          relevant.map(f =>
-            `### ${f.relativePath}\n\`\`\`\n${f.content}\n\`\`\``
+      const chunks = await retrieveChunks(id, message, snapshot, findings);
+      if (chunks.length > 0) {
+        fileSection = '\n\n## RETRIEVED CODE SNIPPETS (most relevant to the question):\n' +
+          chunks.map(c =>
+            `### ${c.file} (lines ${c.startLine}-${c.endLine})\n\`\`\`\n${c.text}\n\`\`\``
           ).join('\n\n');
       }
     }

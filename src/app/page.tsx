@@ -6,19 +6,13 @@ import { NewReviewModal } from '@/components/NewReviewModal';
 import { CustomDropdown, DropdownOption } from '@/components/CustomDropdown';
 import { Review } from '@/types/domain';
 import {
-  ShieldCheck,
   Play,
-  Terminal,
-  GitBranch,
   ArrowRight,
   ShieldAlert,
   Cpu,
-  CheckCircle2,
-  Sparkles,
   Search,
   ChevronLeft,
   ChevronRight,
-  Layers,
 } from 'lucide-react';
 import Link from 'next/link';
 
@@ -82,6 +76,7 @@ export default function DashboardPage() {
     { value: 'agent_review', label: 'In Agent Review', badgeColor: 'text-indigo-400' },
     { value: 'queued', label: 'Queued', badgeColor: 'text-amber-400' },
     { value: 'failed', label: 'Failed', badgeColor: 'text-rose-400' },
+    { value: 'cancelled', label: 'Cancelled', badgeColor: 'text-zinc-400' },
   ];
 
   const perPageOptions: DropdownOption[] = [
@@ -108,95 +103,58 @@ export default function DashboardPage() {
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col font-sans selection:bg-indigo-500/30 selection:text-indigo-200">
+    <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col font-sans selection:bg-indigo-500/30 selection:text-indigo-200">
       <Navbar />
 
-      <main className="flex-1 max-w-[90rem] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-6 sm:space-y-10">
-        {/* Glassmorphic Hero Banner */}
-        <div className="relative overflow-hidden rounded-3xl border border-slate-700/60 bg-gradient-to-br from-slate-900/90 via-slate-900/60 to-indigo-950/30 p-5 sm:p-8 md:p-10 shadow-2xl backdrop-blur-2xl">
-          {/* Ambient Glows */}
-          <div className="absolute top-0 right-0 -mr-16 -mt-16 h-72 w-72 rounded-full bg-indigo-500/10 blur-3xl pointer-events-none" />
-          <div className="absolute bottom-0 left-0 -ml-16 -mb-16 h-72 w-72 rounded-full bg-purple-500/10 blur-3xl pointer-events-none" />
-
-          <div className="relative z-10 flex flex-col md:flex-row md:items-center justify-between gap-6 md:gap-8">
-            <div className="space-y-3 sm:space-y-4 max-w-2xl min-w-0">
-              <span className="inline-flex items-center gap-2 rounded-full bg-gradient-to-r from-indigo-500/15 to-purple-500/15 px-3 sm:px-4 py-1.5 text-[10px] sm:text-xs font-bold text-indigo-300 border border-indigo-500/30 shadow-inner">
-                <Sparkles className="h-3.5 w-3.5 text-indigo-400" />
-                SECURITY-FOCUSED AGENTIC PLATFORM
-              </span>
-              <h2 className="text-2xl font-extrabold tracking-tight text-white sm:text-4xl lg:text-5xl leading-tight">
-                Full-Codebase & Commit-Aware Code Review
-              </h2>
-              <p className="text-sm text-slate-300 leading-relaxed font-normal">
-                Submit local repositories, GitHub, GitLab, or commit SHAs for deterministic SAST scanning, AST code intelligence, multi-agent reasoning, and false-positive verification.
-              </p>
-            </div>
-
-            <button
-              onClick={() => setIsModalOpen(true)}
-              className="group relative flex w-full md:w-auto shrink-0 items-center justify-center gap-3 rounded-2xl bg-gradient-to-r from-indigo-600 to-purple-600 px-7 py-3.5 sm:py-4 text-sm font-bold text-white shadow-2xl shadow-indigo-600/30 hover:from-indigo-500 hover:to-purple-500 transition-all hover:scale-[1.03] active:scale-95 cursor-pointer"
-            >
-              <Play className="h-4 w-4 fill-current transition-transform group-hover:scale-110" />
-              Start New Review
-              <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-1" />
-            </button>
+      <main className="flex-1 max-w-[90rem] w-full mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-10 space-y-6">
+        <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+          <div className="min-w-0">
+            <h1 className="text-2xl font-semibold tracking-tight text-zinc-50">Code reviews</h1>
+            <p className="mt-1 max-w-2xl text-sm text-zinc-400">
+              Scan a repository or commit with pattern-based analysis and a model review, then triage and fix what it finds.
+            </p>
           </div>
+          <button
+            onClick={() => setIsModalOpen(true)}
+            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-indigo-500"
+          >
+            <Play className="h-3.5 w-3.5 fill-current" aria-hidden />
+            New review
+          </button>
         </div>
 
-        {/* Stats Grid */}
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 sm:gap-6">
-          <div className="relative overflow-hidden rounded-3xl border border-slate-800/80 bg-slate-900/50 p-5 sm:p-6 backdrop-blur-xl transition-all hover:border-slate-700">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Total Reviews Run</span>
-              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-indigo-500/10 text-indigo-400 border border-indigo-500/20">
-                <Terminal className="h-5 w-5" />
-              </div>
+        <dl className="grid grid-cols-1 divide-y divide-zinc-800 rounded-lg border border-zinc-800 bg-zinc-900 sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+          {[
+            { label: 'Total reviews', value: totalReviews, tone: 'text-zinc-50' },
+            { label: 'Completed', value: completedReviews, tone: 'text-zinc-50' },
+            { label: 'Findings', value: totalFindingsCount, tone: totalFindingsCount > 0 ? 'text-rose-400' : 'text-zinc-50' },
+          ].map((stat) => (
+            <div key={stat.label} className="px-5 py-4">
+              <dt className="text-xs text-zinc-400">{stat.label}</dt>
+              <dd className={`mt-1 text-2xl font-semibold tabular-nums ${stat.tone}`}>{stat.value}</dd>
             </div>
-            <p className="text-3xl sm:text-4xl font-extrabold text-white mt-4 font-mono">{totalReviews}</p>
-          </div>
-
-          <div className="relative overflow-hidden rounded-3xl border border-slate-800/80 bg-slate-900/50 p-5 sm:p-6 backdrop-blur-xl transition-all hover:border-slate-700">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Completed Reports</span>
-              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                <CheckCircle2 className="h-5 w-5" />
-              </div>
-            </div>
-            <p className="text-3xl sm:text-4xl font-extrabold text-emerald-400 mt-4 font-mono">{completedReviews}</p>
-          </div>
-
-          <div className="relative overflow-hidden rounded-3xl border border-slate-800/80 bg-slate-900/50 p-5 sm:p-6 backdrop-blur-xl transition-all hover:border-slate-700">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-400">Verified Findings</span>
-              <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-rose-500/10 text-rose-400 border border-rose-500/20">
-                <ShieldAlert className="h-5 w-5" />
-              </div>
-            </div>
-            <p className="text-3xl sm:text-4xl font-extrabold text-rose-400 mt-4 font-mono">{totalFindingsCount}</p>
-          </div>
-        </div>
+          ))}
+        </dl>
 
         {/* Reviews Dashboard List */}
-        <div className="rounded-3xl border border-slate-800/80 bg-slate-900/50 p-4 sm:p-7 backdrop-blur-xl shadow-2xl space-y-5 sm:space-y-6">
+        <div className="space-y-4">
           <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
             <div>
-              <h3 className="text-lg sm:text-xl font-extrabold text-white flex items-center gap-2.5">
-                <GitBranch className="h-5 w-5 text-indigo-400" />
-                Repository Audit Jobs ({filteredReviews.length})
-              </h3>
-              <p className="text-xs text-slate-400 mt-1">Live status updates & findings reports</p>
+              <h2 className="text-base font-semibold text-zinc-100">
+                All reviews <span className="ml-1 font-normal text-zinc-500">{filteredReviews.length}</span>
+              </h2>
             </div>
 
             {/* Controls */}
             <div className="flex flex-col sm:flex-row sm:items-center gap-3 w-full lg:w-auto">
               <div className="relative w-full sm:w-64">
-                <Search className="h-4 w-4 absolute left-3.5 top-3 text-slate-400" />
+                <Search className="h-4 w-4 absolute left-3.5 top-3 text-zinc-400" />
                 <input
                   type="text"
-                  placeholder="Filter by repository..."
+                  placeholder="Filter by repository…"
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
-                  className="w-full rounded-2xl border border-slate-800 bg-slate-950/80 pl-10 pr-4 py-2.5 text-xs text-white placeholder-slate-500 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all font-mono shadow-inner"
+                  className="w-full rounded-lg border border-zinc-800 bg-zinc-950/80 pl-10 pr-4 py-2.5 text-xs text-zinc-50 placeholder-zinc-500 focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500 transition-all font-mono"
                 />
               </div>
 
@@ -211,23 +169,23 @@ export default function DashboardPage() {
           </div>
 
           {loading ? (
-            <div className="p-8 sm:p-12 text-center text-sm font-semibold text-slate-500">Loading audit history...</div>
+            <div className="p-8 sm:p-12 text-center text-sm font-semibold text-zinc-500">Loading reviews…</div>
           ) : filteredReviews.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-slate-800 p-6 sm:p-12 text-center space-y-4">
-              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-800/60 text-slate-500 mx-auto">
+            <div className="rounded-lg border border-dashed border-zinc-800 p-6 sm:p-12 text-center space-y-4">
+              <div className="flex h-12 w-12 items-center justify-center rounded-lg bg-zinc-800/60 text-zinc-500 mx-auto">
                 <Cpu className="h-6 w-6" />
               </div>
               <div>
-                <p className="text-sm font-bold text-slate-300">No review jobs match criteria.</p>
-                <p className="text-xs text-slate-500 max-w-sm mx-auto mt-1">
-                  Click "Start New Review" to submit a repository path, URL, or commit SHA for analysis.
+                <p className="text-sm font-medium text-zinc-300">No reviews found</p>
+                <p className="text-xs text-zinc-500 max-w-sm mx-auto mt-1">
+                  Start a review with a repository path, URL, or commit SHA.
                 </p>
               </div>
               <button
                 onClick={() => setIsModalOpen(true)}
-                className="inline-flex items-center gap-2 rounded-2xl bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 px-5 py-2.5 text-xs font-bold hover:bg-indigo-600/30 transition-all shadow-lg"
+                className="inline-flex items-center gap-2 rounded-lg bg-indigo-600/20 text-indigo-300 border border-indigo-500/30 px-5 py-2.5 text-xs font-medium hover:bg-indigo-600/30 transition-all"
               >
-                Run First Audit
+                New review
               </button>
             </div>
           ) : (
@@ -236,18 +194,18 @@ export default function DashboardPage() {
                 {paginatedReviews.map((rev) => (
                   <div
                     key={rev.id}
-                    className="group flex flex-col lg:flex-row lg:items-center justify-between p-4 sm:p-5 rounded-2xl border border-slate-800/80 bg-slate-950/40 hover:bg-slate-800/40 hover:border-indigo-500/30 transition-all duration-200 gap-4"
+                    className="group flex flex-col lg:flex-row lg:items-center justify-between p-4 sm:p-5 rounded-lg border border-zinc-800/80 bg-zinc-950/40 hover:bg-zinc-800/40 hover:border-indigo-500/30 transition-all duration-200 gap-4"
                   >
                     <div className="space-y-1.5 min-w-0">
                       <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-                        <span className="font-mono text-sm font-extrabold text-white group-hover:text-indigo-300 transition-colors break-all">
+                        <span className="font-mono text-sm font-semibold text-zinc-50 group-hover:text-indigo-300 transition-colors break-all">
                           {rev.repositorySource}
                         </span>
-                        <span className="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-slate-300 uppercase">
+                        <span className="px-2.5 py-0.5 rounded-full text-xs font-medium bg-zinc-800 text-zinc-300">
                           {rev.provider}
                         </span>
-                        <span className="text-xs font-mono text-slate-400 bg-slate-900 px-2 py-0.5 rounded-md border border-slate-800">
-                          SHA: {rev.commitSha.slice(0, 7)}
+                        <span className="text-xs font-mono text-zinc-400 bg-zinc-900 px-2 py-0.5 rounded-md border border-zinc-800">
+                          {rev.commitSha.slice(0, 7)}
                         </span>
                       </div>
                       {rev.status === 'failed' && rev.error ? (
@@ -256,28 +214,30 @@ export default function DashboardPage() {
                           <span>{rev.error}</span>
                         </p>
                       ) : (
-                        <p className="text-xs text-slate-400 font-mono break-words">{rev.currentPhase}</p>
+                        <p className="text-xs text-zinc-400 font-mono break-words">{rev.currentPhase}</p>
                       )}
                     </div>
 
                     <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3 sm:gap-4 shrink-0">
                       <span
-                        className={`px-3 sm:px-3.5 py-1.5 whitespace-nowrap rounded-full text-xs font-extrabold shadow-sm ${
+                        className={`px-3 sm:px-3.5 py-1.5 whitespace-nowrap rounded-full text-xs font-semibold ${
                           rev.status === 'completed'
                             ? 'bg-emerald-500/15 text-emerald-400 border border-emerald-500/30'
                             : rev.status === 'failed'
                             ? 'bg-rose-500/15 text-rose-400 border border-rose-500/30'
-                            : 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 animate-pulse'
+                            : rev.status === 'cancelled'
+                            ? 'bg-zinc-800 text-zinc-400 border border-zinc-700'
+                            : 'bg-indigo-500/15 text-indigo-300 border border-indigo-500/30'
                         }`}
                       >
-                        {rev.status.toUpperCase()} ({rev.progressPercent}%)
+                        {rev.status === 'completed' ? 'Completed' : rev.status === 'failed' ? 'Failed' : rev.status === 'cancelled' ? 'Cancelled' : `${rev.status.charAt(0).toUpperCase()}${rev.status.slice(1)} · ${rev.progressPercent}%`}
                       </span>
 
                       <Link
                         href={`/reviews/${rev.id}`}
-                        className="flex items-center gap-2 rounded-2xl border border-slate-700/80 bg-slate-800/80 px-4 py-2 text-xs font-bold text-slate-200 hover:bg-indigo-600 hover:border-indigo-500 hover:text-white transition-all shadow-md group-hover:scale-[1.02]"
+                        className="flex items-center gap-2 rounded-lg border border-zinc-700/80 bg-zinc-800/80 px-4 py-2 text-xs font-medium text-zinc-200 hover:bg-indigo-600 hover:border-indigo-500 hover:text-white transition-all"
                       >
-                        View Report
+                        View report
                         <ArrowRight className="h-3.5 w-3.5" />
                       </Link>
                     </div>
@@ -286,11 +246,10 @@ export default function DashboardPage() {
               </div>
 
               {/* Jobs Pagination & Custom Items Per Page Dropdown */}
-              <div className="flex flex-col lg:flex-row items-center justify-between gap-4 pt-3 border-t border-slate-800/80 px-0 sm:px-2">
+              <div className="flex flex-col lg:flex-row items-center justify-between gap-4 pt-3 border-t border-zinc-800/80 px-0 sm:px-2">
                 <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2">
-                  <span className="text-xs font-semibold text-slate-400 flex items-center gap-1.5">
-                    <Layers className="h-3.5 w-3.5 text-indigo-400" />
-                    Items per page:
+                  <span className="text-xs font-semibold text-zinc-400 flex items-center gap-1.5">
+                                        Per page
                   </span>
                   <CustomDropdown
                     options={perPageOptions}
@@ -299,7 +258,7 @@ export default function DashboardPage() {
                     direction="up"
                     className="w-28"
                   />
-                  <span className="text-xs text-slate-400 font-mono">
+                  <span className="text-xs text-zinc-400 font-mono">
                     Showing {startIndex + 1}-{Math.min(startIndex + jobsPerPage, filteredReviews.length)} of {filteredReviews.length}
                   </span>
                 </div>
@@ -309,7 +268,7 @@ export default function DashboardPage() {
                   <button
                     disabled={currentPage === 1}
                     onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                    className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs font-bold text-slate-300 hover:bg-slate-800 disabled:opacity-40 transition-colors"
+                    className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 transition-colors"
                   >
                     <ChevronLeft className="h-3.5 w-3.5" />
                     Prev
@@ -320,12 +279,12 @@ export default function DashboardPage() {
                       key={idx}
                       disabled={pg === '...'}
                       onClick={() => typeof pg === 'number' && setCurrentPage(pg)}
-                      className={`h-8 w-8 sm:h-7 sm:w-7 rounded-xl text-xs font-bold transition-all flex items-center justify-center ${
+                      className={`h-8 w-8 sm:h-7 sm:w-7 rounded-md text-xs font-medium transition-all flex items-center justify-center ${
                         currentPage === pg
-                          ? 'bg-indigo-600 text-white shadow-md shadow-indigo-600/20 scale-105 border border-indigo-400/30'
+                          ? 'bg-indigo-600 text-white border border-indigo-400/30'
                           : pg === '...'
-                          ? 'text-slate-600 cursor-default'
-                          : 'border border-slate-800 bg-slate-950 text-slate-300 hover:bg-slate-800 hover:text-white'
+                          ? 'text-zinc-600 cursor-default'
+                          : 'border border-zinc-800 bg-zinc-950 text-zinc-300 hover:bg-zinc-800 hover:text-zinc-50'
                       }`}
                     >
                       {pg}
@@ -335,7 +294,7 @@ export default function DashboardPage() {
                   <button
                     disabled={currentPage === totalPages}
                     onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                    className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-950 px-3 py-1.5 text-xs font-bold text-slate-300 hover:bg-slate-800 disabled:opacity-40 transition-colors"
+                    className="flex items-center gap-1 rounded-md border border-zinc-800 bg-zinc-950 px-3 py-1.5 text-xs font-medium text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 transition-colors"
                   >
                     Next
                     <ChevronRight className="h-3.5 w-3.5" />

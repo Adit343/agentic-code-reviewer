@@ -2,6 +2,7 @@ export interface AppConfig {
   geminiApiKey: string;
   geminiModel: string;
   geminiChatModel: string;
+  geminiEmbeddingModel: string;
   mongodbUri: string;
   redisUrl: string;
   appUrl: string;
@@ -21,6 +22,7 @@ export const config: AppConfig = {
   geminiApiKey: key,
   geminiModel: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
   geminiChatModel: process.env.GEMINI_CHAT_MODEL || 'gemini-3.8-flash',
+  geminiEmbeddingModel: process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001',
   mongodbUri: process.env.MONGODB_URI || 'mongodb://localhost:27017/agentic_code_reviewer',
   redisUrl: process.env.REDIS_URL || 'redis://localhost:6379',
   appUrl: process.env.APP_URL || 'http://localhost:3000',

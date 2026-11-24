@@ -3,6 +3,7 @@
 import React, { useState, useRef, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { useAnyModalOpen } from '@/lib/modalState';
 import { MessageSquare, X, Send, Trash2, Bot, User, Sparkles, ChevronRight, CornerDownLeft, ShieldCheck } from 'lucide-react';
 
 interface ChatMessage {
@@ -23,6 +24,7 @@ const STARTERS = [
 
 export default function ChatPanel({ reviewId }: ChatPanelProps) {
   const [isOpen, setIsOpen] = useState(false);
+  const dialogOpen = useAnyModalOpen();
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [input, setInput] = useState('');
   const [isStreaming, setIsStreaming] = useState(false);
@@ -113,21 +115,23 @@ export default function ChatPanel({ reviewId }: ChatPanelProps) {
   return (
     <>
       {/* Floating Trigger FAB with Pulsing Ring */}
-      <div className="fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-50">
-        {!isOpen && (
-          <span className="absolute -top-1 -right-1 flex h-4 w-4 z-10">
-            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75"></span>
-            <span className="relative inline-flex rounded-full h-4 w-4 bg-indigo-500 border-2 border-slate-950"></span>
-          </span>
-        )}
+      <div
+        className={`fixed bottom-4 right-4 sm:bottom-6 sm:right-6 z-40 transition duration-200 ${
+          dialogOpen ? 'pointer-events-none opacity-50 blur-[3px]' : ''
+        }`}
+        aria-hidden={dialogOpen || undefined}
+      >
         <button
           onClick={() => setIsOpen(prev => !prev)}
-          className={`group p-3.5 sm:p-4 rounded-2xl bg-gradient-to-r from-indigo-600 via-indigo-500 to-purple-600 text-white shadow-2xl shadow-indigo-600/40 transition-all duration-300 transform hover:scale-105 active:scale-95 flex items-center justify-center border border-indigo-400/30 ${
-            isOpen ? 'rotate-90 bg-slate-800 border-slate-700' : ''
+          disabled={dialogOpen}
+          tabIndex={dialogOpen ? -1 : 0}
+          className={`h-14 w-14 sm:h-16 sm:w-16 rounded-full bg-indigo-600 text-white shadow-lg shadow-black/40 transition-colors hover:bg-indigo-500 flex items-center justify-center ${
+            isOpen ? 'bg-zinc-800 hover:bg-zinc-700' : ''
           }`}
+          aria-label={isOpen ? "Close Assistant" : "Ask Review AI Assistant"}
           title={isOpen ? 'Close Assistant' : 'Ask Review AI Assistant'}
         >
-          {isOpen ? <X className="w-6 h-6" /> : <MessageSquare className="w-6 h-6" />}
+          {isOpen ? <X className="w-6 h-6 sm:w-7 sm:h-7" /> : <MessageSquare className="w-6 h-6 sm:w-7 sm:h-7" />}
         </button>
       </div>
 
@@ -135,34 +139,22 @@ export default function ChatPanel({ reviewId }: ChatPanelProps) {
       {isOpen && (
         <div
           onClick={() => setIsOpen(false)}
-          className="fixed inset-0 z-40 bg-slate-950/70 backdrop-blur-md transition-opacity animate-in fade-in duration-200"
+          className="fixed inset-0 z-40 bg-black/60 transition-opacity animate-in fade-in duration-200"
         />
       )}
 
-      {/* Slide-in Floating Glassmorphism Modal Drawer */}
+      {/* Slide-in drawer */}
       <div
-        className={`fixed inset-2 sm:inset-auto sm:top-4 sm:right-4 sm:bottom-4 z-50 sm:w-[480px] sm:max-w-[calc(100vw-2rem)] bg-slate-950/85 backdrop-blur-2xl border border-indigo-500/25 rounded-3xl sm:rounded-[28px] shadow-2xl shadow-indigo-950/60 flex flex-col overflow-hidden transition-all duration-300 ease-out transform ${
-          isOpen ? 'translate-x-0 opacity-100 scale-100' : 'translate-x-full opacity-0 scale-95 pointer-events-none'
+        className={`fixed inset-2 sm:inset-auto sm:top-4 sm:right-4 sm:bottom-4 z-50 sm:w-[480px] sm:max-w-[calc(100vw-2rem)] bg-zinc-950 border border-zinc-800 rounded-lg shadow-2xl shadow-black/60 flex flex-col overflow-hidden transition-all duration-200 ease-out transform ${
+          isOpen ? 'translate-x-0 opacity-100' : 'translate-x-full opacity-0 pointer-events-none'
         }`}
       >
-        {/* Ambient Top Glow Line */}
-        <div className="absolute top-0 left-0 right-0 h-1 bg-gradient-to-r from-indigo-500 via-purple-500 to-pink-500" />
-
         {/* Header */}
-        <div className="px-4 sm:px-6 py-3.5 sm:py-4.5 border-b border-slate-800/80 flex items-center justify-between bg-slate-900/70 backdrop-blur-xl shrink-0">
+        <div className="px-4 py-3 border-b border-zinc-800 flex items-center justify-between shrink-0">
           <div className="flex items-center gap-3 sm:gap-3.5 min-w-0">
-            <div className="relative shrink-0 p-2.5 rounded-2xl bg-gradient-to-br from-indigo-500/20 via-purple-500/20 to-pink-500/20 text-indigo-400 border border-indigo-500/30 shadow-lg shadow-indigo-500/10">
-              <ShieldCheck className="w-5 h-5 text-indigo-400" />
-              <span className="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full bg-emerald-400 border-2 border-slate-950 animate-pulse" />
-            </div>
             <div>
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-                <h3 className="text-sm font-extrabold text-white tracking-tight">Review AI Assistant</h3>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded-full bg-indigo-500/15 text-indigo-300 border border-indigo-500/30 font-bold">
-                  AI REPO CONTEXT
-                </span>
-              </div>
-              <p className="text-[11px] text-slate-400 font-medium mt-0.5">Repo-aware code & findings Q&A</p>
+              <h3 className="text-sm font-semibold text-zinc-100">Ask about this review</h3>
+              <p className="text-xs text-zinc-400">Answers use the findings and retrieved source code</p>
             </div>
           </div>
 
@@ -170,7 +162,7 @@ export default function ChatPanel({ reviewId }: ChatPanelProps) {
             {messages.length > 0 && (
               <button
                 onClick={() => setMessages([])}
-                className="p-2 rounded-xl text-slate-400 hover:text-rose-400 hover:bg-slate-800/80 transition-colors"
+                className="p-2 rounded-md text-zinc-400 hover:text-rose-400 hover:bg-zinc-800/80 transition-colors"
                 title="Clear chat"
               >
                 <Trash2 className="w-4 h-4" />
@@ -178,7 +170,7 @@ export default function ChatPanel({ reviewId }: ChatPanelProps) {
             )}
             <button
               onClick={() => setIsOpen(false)}
-              className="p-2 rounded-xl text-slate-400 hover:text-white hover:bg-slate-800/80 transition-colors"
+              className="p-2 rounded-md text-zinc-400 hover:text-zinc-50 hover:bg-zinc-800/80 transition-colors"
               title="Close panel"
             >
               <X className="w-5 h-5" />
@@ -187,32 +179,29 @@ export default function ChatPanel({ reviewId }: ChatPanelProps) {
         </div>
 
         {/* Message Container Area */}
-        <div className="flex-1 overflow-y-auto p-3 sm:p-5 space-y-4 sm:space-y-5 scrollbar-thin scrollbar-thumb-slate-800 scrollbar-track-transparent">
+        <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-5 space-y-4 sm:space-y-5 scrollbar-thin scrollbar-thumb-slate-800 scrollbar-track-transparent">
           {messages.length === 0 ? (
             <div className="h-full flex flex-col justify-center items-center text-center px-2 space-y-6">
-              <div className="p-5 rounded-3xl bg-gradient-to-br from-indigo-500/15 via-purple-500/15 to-slate-900 border border-indigo-500/30 text-indigo-400 shadow-xl shadow-indigo-500/10">
-                <Bot className="w-10 h-10 text-indigo-400" />
-              </div>
               <div className="space-y-1.5 max-w-xs">
-                <h4 className="text-base font-extrabold text-white">Ask Anything About This Repository</h4>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  Indexed with full code intelligence and security audit findings for this repository.
+                <h4 className="text-base font-semibold text-zinc-100">Ask about this repository</h4>
+                <p className="text-sm text-zinc-400 leading-relaxed">
+                  Ask why something was flagged, where code lives, or how to fix an issue.
                 </p>
               </div>
 
               {/* Starter Question Pills */}
               <div className="w-full space-y-2.5 pt-2">
-                <span className="text-[10px] font-bold text-slate-400 uppercase tracking-widest block text-left px-1">
-                  Suggested Starter Questions
+                <span className="text-xs font-medium text-zinc-400 block text-left px-1">
+                  Try asking
                 </span>
                 {STARTERS.map((starter, idx) => (
                   <button
                     key={idx}
                     onClick={() => sendMessage(starter)}
-                    className="w-full p-3.5 rounded-2xl bg-slate-900/80 hover:bg-slate-800/90 border border-slate-800/90 hover:border-indigo-500/40 text-left text-xs text-slate-300 hover:text-white transition-all duration-200 flex items-center justify-between group shadow-sm hover:shadow-md hover:scale-[1.01]"
+                    className="w-full p-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-800 border border-zinc-800 text-left text-sm text-zinc-300 hover:text-zinc-50 transition-colors flex items-center justify-between group"
                   >
-                    <span className="font-medium pr-2">{starter}</span>
-                    <ChevronRight className="w-4 h-4 text-slate-500 group-hover:text-indigo-400 group-hover:translate-x-0.5 transition-all shrink-0" />
+                    <span className="pr-2">{starter}</span>
+                    <ChevronRight className="w-4 h-4 text-zinc-500  shrink-0" />
                   </button>
                 ))}
               </div>
@@ -224,37 +213,37 @@ export default function ChatPanel({ reviewId }: ChatPanelProps) {
                 className={`flex gap-3 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
               >
                 {msg.role === 'assistant' && (
-                  <div className="w-8 h-8 rounded-2xl bg-indigo-500/20 border border-indigo-500/30 text-indigo-400 flex items-center justify-center shrink-0 mt-0.5 shadow-md">
+                  <div className="w-7 h-7 rounded-md bg-zinc-800 text-zinc-300 flex items-center justify-center shrink-0 mt-0.5">
                     <Bot className="w-4 h-4" />
                   </div>
                 )}
 
                 <div
-                  className={`max-w-[88%] min-w-0 break-words rounded-2xl px-3.5 sm:px-4.5 py-3 sm:py-3.5 text-xs sm:text-sm leading-relaxed ${
+                  className={`max-w-[88%] min-w-0 overflow-hidden break-words rounded-lg px-3.5 sm:px-4.5 py-3 sm:py-3.5 text-sm leading-relaxed ${
                     msg.role === 'user'
-                      ? 'bg-gradient-to-r from-indigo-600 via-indigo-500 to-purple-600 text-white rounded-tr-xs shadow-lg shadow-indigo-600/25 font-medium'
-                      : 'bg-slate-900/90 border border-slate-800/90 text-slate-200 rounded-tl-xs shadow-md backdrop-blur-md'
+                      ? 'bg-indigo-600 text-white '
+                      : 'bg-zinc-900 border border-zinc-800 text-zinc-200'
                   }`}
                 >
                   {msg.role === 'user' ? (
                     <p className="whitespace-pre-wrap">{msg.content}</p>
                   ) : msg.content ? (
-                    <div className="prose prose-invert prose-xs max-w-none prose-pre:bg-slate-950 prose-pre:border prose-pre:border-slate-800 prose-pre:rounded-2xl prose-code:text-indigo-300 prose-code:bg-indigo-950/50 prose-code:px-1.5 prose-code:py-0.5 prose-code:rounded">
+                    <div className="chat-md">
                       <ReactMarkdown remarkPlugins={[remarkGfm]}>
                         {msg.content}
                       </ReactMarkdown>
                     </div>
                   ) : (
                     <div className="flex items-center gap-1.5 py-1 px-0.5">
-                      <span className="w-2 h-2 rounded-full bg-indigo-400 animate-bounce" style={{ animationDelay: '0ms' }} />
-                      <span className="w-2 h-2 rounded-full bg-indigo-400 animate-bounce" style={{ animationDelay: '150ms' }} />
-                      <span className="w-2 h-2 rounded-full bg-indigo-400 animate-bounce" style={{ animationDelay: '300ms' }} />
+                      <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-pulse" style={{ animationDelay: '0ms' }} />
+                      <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-pulse" style={{ animationDelay: '150ms' }} />
+                      <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-pulse" style={{ animationDelay: '300ms' }} />
                     </div>
                   )}
                 </div>
 
                 {msg.role === 'user' && (
-                  <div className="w-8 h-8 rounded-2xl bg-slate-800 border border-slate-700 text-slate-300 flex items-center justify-center shrink-0 mt-0.5 shadow-md">
+                  <div className="w-7 h-7 rounded-md bg-indigo-600 text-white flex items-center justify-center shrink-0 mt-0.5">
                     <User className="w-4 h-4" />
                   </div>
                 )}
@@ -266,31 +255,31 @@ export default function ChatPanel({ reviewId }: ChatPanelProps) {
         </div>
 
         {/* Input Bar Section */}
-        <div className="p-3 sm:p-4 border-t border-slate-800/80 bg-slate-900/80 backdrop-blur-xl shrink-0">
+        <div className="p-3 border-t border-zinc-800 shrink-0">
           <div className="relative flex items-center">
             <textarea
               value={input}
               onChange={e => setInput(e.target.value)}
               onKeyDown={handleKeyDown}
-              placeholder="Ask about code or findings... (Enter to send)"
+              placeholder="Ask about code or findings…"
               rows={2}
-              className="w-full resize-none rounded-2xl bg-slate-950 border border-slate-800 px-4 py-3 pr-14 text-base sm:text-xs text-slate-200 placeholder-slate-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/40 transition-colors shadow-inner"
+              className="w-full resize-none rounded-lg bg-zinc-950 border border-zinc-800 px-4 py-3 pr-14 text-sm text-zinc-200 placeholder-zinc-500 focus:outline-none focus:border-indigo-500 focus:ring-1 focus:ring-indigo-500/40 transition-colors"
             />
             <button
               onClick={() => sendMessage(input)}
               disabled={!input.trim() || isStreaming}
-              className="absolute right-3 p-2.5 rounded-xl bg-gradient-to-r from-indigo-600 to-purple-600 hover:from-indigo-500 hover:to-purple-500 disabled:opacity-40 text-white transition-all shadow-md shadow-indigo-600/30 cursor-pointer"
+              className="absolute right-3 p-2.5 rounded-md bg-indigo-600 hover:bg-indigo-500 disabled:opacity-40 text-white transition-all cursor-pointer"
               title="Send message"
             >
               <Send className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 justify-between items-center text-[10px] text-slate-500 px-1 font-mono">
+          <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 justify-between items-center text-xs text-zinc-500 px-1">
             <span className="flex items-center gap-1">
-              <CornerDownLeft className="w-3 h-3 text-slate-600" /> Enter to send • Shift+Enter for newline
+              <CornerDownLeft className="w-3 h-3 text-zinc-600" /> Enter to send, Shift+Enter for a new line
             </span>
-            <span className="text-indigo-400/80 font-medium">Gemini 3.6 Flash</span>
+            
           </div>
         </div>
       </div>

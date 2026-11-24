@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { CreateReviewSchema, Review } from '@/types/domain';
 import { storage } from '@/lib/storage';
 import { executeReviewPipeline } from '@/agents/graph';
+import { ReviewCancelledError } from '@/agents/cancellation';
 import { validateRepositoryExistence } from '@/services/repository/acquisition';
 import { v4 as uuidv4 } from 'uuid';
 
@@ -49,6 +50,7 @@ export async function POST(req: NextRequest) {
 
     // Trigger async execution of review pipeline
     executeReviewPipeline(reviewId, validated.repositorySource, validated.provider, validated.commitSha).catch((err) => {
+      if (err instanceof ReviewCancelledError) return;
       console.error(`Review job ${reviewId} failed:`, err);
     });
 

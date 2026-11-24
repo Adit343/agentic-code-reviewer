@@ -1,12 +1,12 @@
-import { CheckCircle2, Clock, AlertCircle, Loader2, ShieldCheck } from 'lucide-react';
+import { CheckCircle2, Clock, AlertCircle, Loader2, Square } from 'lucide-react';
 import { ReviewStatus } from '@/types/domain';
 
 const PIPELINE_STEPS = [
   { key: 'acquisiton', label: 'Acquisition', desc: 'Git checkout & SHA' },
-  { key: 'static_analysis', label: 'SAST & Code Index', desc: 'Semgrep & AST graph' },
-  { key: 'agent_review', label: 'AI Agent Reasoning', desc: 'Security, Bug & Quality' },
-  { key: 'verification', label: 'Verification Agent', desc: 'False-positive disproval' },
-  { key: 'completed', label: 'Report Generation', desc: 'Final audit report' },
+  { key: 'static_analysis', label: 'Static analysis', desc: 'Pattern scan & code index' },
+  { key: 'agent_review', label: 'Candidate detection', desc: 'Security, bug & quality rules' },
+  { key: 'verification', label: 'Model review', desc: 'Checks each finding in context' },
+  { key: 'completed', label: 'Report', desc: 'Final results' },
 ];
 
 export function ReviewProgress({
@@ -21,7 +21,7 @@ export function ReviewProgress({
   error?: string;
 }) {
   const getStepStatus = (stepKey: string) => {
-    if (status === 'failed') {
+    if (status === 'failed' || status === 'cancelled') {
       let failedStep = 'acquisiton';
       if (progressPercent > 80) failedStep = 'completed';
       else if (progressPercent > 60) failedStep = 'verification';
@@ -33,7 +33,7 @@ export function ReviewProgress({
       const currentIdx = stepOrder.indexOf(stepKey);
 
       if (currentIdx < failedIdx) return 'completed';
-      if (currentIdx === failedIdx) return 'failed';
+      if (currentIdx === failedIdx) return status === 'cancelled' ? 'cancelled' : 'failed';
       return 'pending';
     }
 
@@ -47,39 +47,35 @@ export function ReviewProgress({
   };
 
   return (
-    <div className="relative overflow-hidden rounded-3xl border border-slate-800/80 bg-slate-900/60 p-4 sm:p-6 backdrop-blur-xl shadow-2xl">
-      {/* Background Glow */}
-      <div className="absolute top-0 right-1/4 h-32 w-32 rounded-full bg-indigo-500/10 blur-3xl pointer-events-none" />
-
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-6">
+    <div className="rounded-lg border border-zinc-800 bg-zinc-900 p-4 sm:p-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
         <div className="space-y-1">
           <div className="flex items-center gap-2">
-            <ShieldCheck className="h-4 w-4 text-indigo-400" />
-            <h3 className="text-sm font-bold text-white uppercase tracking-wider">Multi-Agent Review Pipeline</h3>
+            <h3 className="text-sm font-medium text-zinc-100">Pipeline</h3>
           </div>
-          <p className="text-xs font-mono text-slate-400 break-words">{currentPhase}</p>
+          <p className="text-xs text-zinc-400 break-words">{currentPhase}</p>
         </div>
 
         <div className="flex items-center gap-3">
           <span
-            className={`text-xs font-extrabold px-3.5 py-1.5 rounded-full border shadow-inner ${
-              status === 'failed'
-                ? 'text-rose-300 bg-rose-500/10 border-rose-500/30'
-                : 'text-indigo-300 bg-indigo-500/10 border-indigo-500/30'
+            className={`text-xs font-medium tabular-nums ${
+              status === 'failed' ? 'text-rose-400' : status === 'completed' ? 'text-emerald-400' : status === 'cancelled' ? 'text-zinc-400' : 'text-zinc-300'
             }`}
           >
-            {status === 'failed' ? 'FAILED' : `${progressPercent}% COMPLETE`}
+            {status === 'failed' ? 'Failed' : status === 'cancelled' ? 'Cancelled' : status === 'completed' ? 'Complete' : `${progressPercent}%`}
           </span>
         </div>
       </div>
 
       {/* Progress Bar Container */}
-      <div className="relative w-full h-3 bg-slate-950 rounded-full overflow-hidden mb-6 border border-slate-800/80 p-0.5">
+      <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden mb-4">
         <div
-          className={`h-full rounded-full transition-all duration-700 ease-out shadow-lg ${
+          className={`h-full rounded-full transition-all duration-700 ease-out ${
             status === 'failed'
-              ? 'bg-rose-500 shadow-rose-500/20'
-              : 'bg-gradient-to-r from-indigo-500 via-purple-500 to-emerald-400 shadow-indigo-500/20'
+              ? 'bg-rose-500'
+              : status === 'cancelled'
+              ? 'bg-zinc-500'
+              : 'bg-indigo-500'
           }`}
           style={{ width: `${Math.max(5, progressPercent)}%` }}
         />
@@ -92,27 +88,30 @@ export function ReviewProgress({
           return (
             <div
               key={step.key}
-              className={`relative flex flex-col p-3 sm:p-4 rounded-2xl border transition-all duration-300 ${
+              className={`flex flex-col p-3 rounded-md border ${
                 stepStatus === 'completed'
-                  ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-300'
+                  ? 'border-zinc-800 bg-zinc-950 text-zinc-200'
                   : stepStatus === 'in_progress'
-                  ? 'border-indigo-500/60 bg-gradient-to-b from-indigo-500/15 to-purple-500/10 text-white shadow-xl shadow-indigo-500/10 scale-[1.02]'
+                  ? 'border-indigo-500/60 bg-indigo-500/10 text-zinc-50'
                   : stepStatus === 'failed'
-                  ? 'border-rose-500/50 bg-rose-500/15 text-rose-300 shadow-lg shadow-rose-500/10'
-                  : 'border-slate-800/80 bg-slate-950/40 text-slate-500'
+                  ? 'border-rose-500/50 bg-rose-500/10 text-rose-300'
+                  : stepStatus === 'cancelled'
+                  ? 'border-zinc-600 bg-zinc-800 text-zinc-300'
+                  : 'border-zinc-800 text-zinc-500'
               }`}
             >
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-[10px] font-bold text-slate-400 font-mono">0{idx + 1}</span>
+              <div className="flex items-center justify-between mb-1.5">
+                <span className="text-xs text-zinc-500 tabular-nums">Step {idx + 1}</span>
                 <div>
                   {stepStatus === 'completed' && <CheckCircle2 className="h-4 w-4 text-emerald-400" />}
                   {stepStatus === 'in_progress' && <Loader2 className="h-4 w-4 animate-spin text-indigo-400" />}
-                  {stepStatus === 'pending' && <Clock className="h-4 w-4 text-slate-600" />}
+                  {stepStatus === 'pending' && <Clock className="h-4 w-4 text-zinc-600" />}
                   {stepStatus === 'failed' && <AlertCircle className="h-4 w-4 text-rose-400" />}
+                  {stepStatus === 'cancelled' && <Square className="h-3.5 w-3.5 fill-current text-zinc-400" />}
                 </div>
               </div>
-              <span className="text-xs font-bold leading-snug">{step.label}</span>
-              <span className="text-[10px] text-slate-400 mt-1">{step.desc}</span>
+              <span className="text-sm font-medium leading-snug">{step.label}</span>
+              <span className="text-xs text-zinc-500 mt-0.5">{step.desc}</span>
             </div>
           );
         })}
@@ -120,11 +119,11 @@ export function ReviewProgress({
 
       {/* Inline Failure Callout */}
       {status === 'failed' && error && (
-        <div className="mt-5 flex items-start gap-3 rounded-2xl border border-rose-500/40 bg-rose-950/30 p-4 text-xs text-rose-200 backdrop-blur-md animate-in fade-in">
+        <div className="mt-5 flex items-start gap-3 rounded-lg border border-rose-500/40 bg-rose-950/30 p-4 text-xs text-rose-200 animate-in fade-in">
           <AlertCircle className="h-5 w-5 text-rose-400 shrink-0 mt-0.5" />
           <div className="space-y-1">
-            <p className="font-bold text-rose-300">Execution Error</p>
-            <p className="text-slate-200 font-sans leading-relaxed break-words">{error}</p>
+            <p className="font-medium text-rose-300">Review failed</p>
+            <p className="text-zinc-200 font-sans leading-relaxed break-words">{error}</p>
           </div>
         </div>
       )}
