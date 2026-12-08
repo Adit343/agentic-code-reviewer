@@ -1,99 +1,143 @@
-import { GoogleGenerativeAIEmbeddings } from '@langchain/google-genai';
 import { config } from '@/lib/config';
 import type { RepoSnapshot } from '@/services/repository/snapshot';
+import { Bm25, tokenize } from './bm25';
+import { chunkFile, type CodeChunk } from './chunker';
+import { embedMissing, embedQuery } from './embeddings';
+import { isSensitiveFile, redactSecrets } from './redact';
 
-export interface CodeChunk {
-  id: number;
-  file: string;
-  startLine: number;
-  endLine: number;
-  text: string;
-}
+export type { CodeChunk } from './chunker';
 
-export interface RetrievedChunk extends CodeChunk {
-  score: number;
-}
-
-interface FindingRef {
+export interface FindingRef {
   file: string;
   severity: string;
+  start_line?: number;
+}
+
+export interface ChatTurn {
+  role: 'user' | 'assistant';
+  content: string;
+}
+
+export interface Retrieval {
+  chunks: (CodeChunk & { score: number })[];
+  /** 'hybrid' = keyword + semantic. 'keyword' = embeddings not ready or unavailable. */
+  mode: 'hybrid' | 'keyword';
+  coverage: { indexedFiles: number; totalFiles: number };
 }
 
 interface ReviewIndex {
+  snapshotKey: string;
   chunks: CodeChunk[];
-  vectors: number[][] | null; // null => embeddings unavailable, lexical-only
+  bm25: Bm25;
+  vectors: (number[] | null)[];
+  embedding: Promise<void> | null;
+  retryAfter: number;
+  coverage: Retrieval['coverage'];
 }
 
-const CHUNK_LINES = 60;
-const CHUNK_OVERLAP = 10;
-const MAX_CHUNKS = 1500; // bounds embedding cost for huge repos
-const EMBED_BATCH = 100;
+const MAX_CHUNKS = 3000; // bounds embedding cost and memory for huge repos
+const MAX_CACHED_INDEXES = 20;
+const RETRY_COOLDOWN_MS = 60_000;
+const FIRST_ANSWER_WAIT_MS = 8_000; // longest a question waits for embeddings
+const RRF_K = 60;
+const FINDING_WEIGHT = 0.5;
+const MAX_PER_FILE = 3;
+const MAX_CONTEXT_CHARS = 24_000;
+const SEVERITY_RANK: Record<string, number> = { critical: 0, high: 1, medium: 2, low: 3 };
 
-// Index cache survives dev hot reloads; promises dedupe concurrent builds.
-const g = globalThis as unknown as { __ragIndexes?: Map<string, Promise<ReviewIndex>> };
-const indexes: Map<string, Promise<ReviewIndex>> = (g.__ragIndexes ??= new Map());
+// Survives dev hot reloads. Insertion order doubles as LRU order.
+const g = globalThis as unknown as { __ragIndexesV2?: Map<string, ReviewIndex> };
+const indexes: Map<string, ReviewIndex> = (g.__ragIndexesV2 ??= new Map());
 
-export function chunkSnapshot(snapshot: RepoSnapshot, findings: FindingRef[]): CodeChunk[] {
-  const hasFinding = (p: string) => findings.some(f => f.file.includes(p) || p.includes(f.file));
-  // Files with findings first so they survive the MAX_CHUNKS cap.
-  const files = [...snapshot.files].sort((a, b) => Number(hasFinding(b.relativePath)) - Number(hasFinding(a.relativePath)));
+const sameFile = (a: string, b: string) => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+
+// The path gives both retrievers file context, which helps path-oriented questions.
+const chunkDoc = (c: CodeChunk) => `File: ${c.file}\n${c.text}`;
+
+export function chunkSnapshot(snapshot: RepoSnapshot, findings: FindingRef[]) {
+  const hasFinding = (p: string) => findings.some((f) => sameFile(f.file, p));
+  const usable = snapshot.files.filter((f) => !isSensitiveFile(f.relativePath));
+  // Files with findings first so they survive the cap.
+  const files = [...usable].sort((a, b) => Number(hasFinding(b.relativePath)) - Number(hasFinding(a.relativePath)));
 
   const chunks: CodeChunk[] = [];
+  let indexedFiles = 0;
   for (const file of files) {
-    const lines = file.content.split('\n');
-    const step = CHUNK_LINES - CHUNK_OVERLAP;
-    for (let start = 0; start < lines.length; start += step) {
-      const end = Math.min(start + CHUNK_LINES, lines.length);
-      const text = lines.slice(start, end).join('\n');
-      if (text.trim()) {
-        chunks.push({ id: chunks.length, file: file.relativePath, startLine: start + 1, endLine: end, text });
+    const next = chunkFile(file.relativePath, redactSecrets(file.content));
+    if (chunks.length + next.length > MAX_CHUNKS) continue;
+    chunks.push(...next);
+    indexedFiles++;
+  }
+  return { chunks, coverage: { indexedFiles, totalFiles: usable.length } };
+}
+
+function getIndex(reviewId: string, snapshot: RepoSnapshot, findings: FindingRef[]): ReviewIndex {
+  const snapshotKey = `${snapshot.createdAt}:${snapshot.files.length}`;
+  let index = indexes.get(reviewId);
+
+  if (!index || index.snapshotKey !== snapshotKey) {
+    const { chunks, coverage } = chunkSnapshot(snapshot, findings);
+    if (coverage.indexedFiles < coverage.totalFiles) {
+      console.warn(`[RAG] Review ${reviewId}: indexed ${coverage.indexedFiles}/${coverage.totalFiles} files (chunk limit).`);
+    }
+    index = {
+      snapshotKey,
+      chunks,
+      coverage,
+      bm25: new Bm25(chunks.map(chunkDoc)),
+      vectors: chunks.map(() => null),
+      embedding: null,
+      retryAfter: 0,
+    };
+  }
+
+  indexes.delete(reviewId);
+  indexes.set(reviewId, index);
+  while (indexes.size > MAX_CACHED_INDEXES) indexes.delete(indexes.keys().next().value!);
+  return index;
+}
+
+/** Starts or resumes embedding. A partial failure is retried after a cooldown, never cached for good. */
+function ensureEmbedded(index: ReviewIndex): Promise<void> {
+  if (config.isMockLlm) return Promise.resolve();
+  if (index.embedding) return index.embedding;
+  if (index.vectors.every(Boolean) || Date.now() < index.retryAfter) return Promise.resolve();
+
+  index.embedding = embedMissing(index.chunks.map(chunkDoc), index.vectors)
+    .catch((err) => console.warn('[RAG] Embedding failed:', (err as Error).message))
+    .finally(() => {
+      index.embedding = null;
+      const missing = index.vectors.filter((v) => !v).length;
+      if (missing) {
+        index.retryAfter = Date.now() + RETRY_COOLDOWN_MS;
+        console.warn(`[RAG] ${missing}/${index.chunks.length} chunks not embedded; will retry later.`);
       }
-      if (end >= lines.length) break;
-    }
-    if (chunks.length >= MAX_CHUNKS) return chunks.slice(0, MAX_CHUNKS);
-  }
-  return chunks;
-}
-
-function makeEmbedder() {
-  return new GoogleGenerativeAIEmbeddings({
-    apiKey: config.geminiApiKey,
-    model: config.geminiEmbeddingModel,
-  });
-}
-
-// Prefix gives the embedder file context, which helps path-oriented questions.
-const chunkDoc = (c: CodeChunk) => `File: ${c.file} (lines ${c.startLine}-${c.endLine})\n${c.text}`;
-
-async function buildIndex(snapshot: RepoSnapshot, findings: FindingRef[]): Promise<ReviewIndex> {
-  const chunks = chunkSnapshot(snapshot, findings);
-  if (config.isMockLlm || chunks.length === 0) return { chunks, vectors: null };
-
-  try {
-    const embedder = makeEmbedder();
-    const vectors: number[][] = [];
-    for (let i = 0; i < chunks.length; i += EMBED_BATCH) {
-      const batch = chunks.slice(i, i + EMBED_BATCH).map(chunkDoc);
-      vectors.push(...(await embedder.embedDocuments(batch)));
-    }
-    return { chunks, vectors };
-  } catch (err) {
-    console.warn('RAG: embedding failed, falling back to lexical retrieval:', (err as Error).message);
-    return { chunks, vectors: null };
-  }
-}
-
-export function getReviewIndex(reviewId: string, snapshot: RepoSnapshot, findings: FindingRef[]): Promise<ReviewIndex> {
-  let p = indexes.get(reviewId);
-  if (!p) {
-    p = buildIndex(snapshot, findings);
-    indexes.set(reviewId, p);
-  }
-  return p;
+    });
+  return index.embedding;
 }
 
 export function invalidateReviewIndex(reviewId: string): void {
   indexes.delete(reviewId);
+}
+
+/**
+ * Follow-ups such as "how do I fix that?" say little on their own, so recent turns
+ * (including files the last answer cited) are added at a lower weight.
+ */
+export function buildQuery(message: string, history: ChatTurn[], paths: string[]) {
+  const previousUser = history.filter((t) => t.role === 'user').slice(-2).map((t) => t.content);
+  const lastAnswer = [...history].reverse().find((t) => t.role === 'assistant')?.content ?? '';
+  const cited = paths.filter((p) => lastAnswer.includes(p)).slice(0, 5);
+  const isFollowUp = history.length > 0 && (message.trim().split(/\s+/).length < 8 || /\b(that|it|this|those|these|them|same)\b/i.test(message));
+
+  const weights = new Map<string, number>();
+  if (isFollowUp) {
+    for (const t of tokenize([...previousUser, ...cited].join(' '))) weights.set(t, 0.4);
+  }
+  for (const t of tokenize(message)) weights.set(t, 1);
+
+  const semantic = isFollowUp ? [...previousUser.slice(-1), ...cited, message].join('\n') : message;
+  return { weights, semantic };
 }
 
 function cosine(a: number[], b: number[]): number {
@@ -106,50 +150,79 @@ function cosine(a: number[], b: number[]): number {
   return na && nb ? dot / Math.sqrt(na * nb) : 0;
 }
 
-const STOP = new Set(['the', 'a', 'an', 'is', 'are', 'in', 'of', 'to', 'and', 'or', 'how', 'what', 'where', 'why', 'does', 'do', 'this', 'that', 'it', 'for', 'with', 'me', 'my', 'can', 'you', 'fix', 'explain']);
+const ranked = (scores: Map<number, number>) => [...scores].sort((a, b) => b[1] - a[1]).map(([i]) => i);
 
-function lexicalScore(query: string, chunk: CodeChunk): number {
-  const terms = query.toLowerCase().match(/[a-z0-9_./-]{3,}/g)?.filter(t => !STOP.has(t)) ?? [];
-  if (terms.length === 0) return 0;
-  const hay = (chunk.file + '\n' + chunk.text).toLowerCase();
-  const hits = terms.filter(t => hay.includes(t)).length;
-  return hits / terms.length;
+/** Chunks that contain a finding, most severe first. Answers "what is the worst problem?". */
+function findingRanking(chunks: CodeChunk[], findings: FindingRef[]): number[] {
+  const ordered = [...findings].sort((a, b) => (SEVERITY_RANK[a.severity] ?? 4) - (SEVERITY_RANK[b.severity] ?? 4));
+  const ids = new Set<number>();
+  for (const f of ordered) {
+    const line = f.start_line ?? 1;
+    const i = chunks.findIndex((c) => sameFile(c.file, f.file) && line >= c.startLine && line <= c.endLine);
+    if (i >= 0) ids.add(i);
+  }
+  return [...ids];
 }
 
 /**
- * Hybrid retrieval: semantic cosine similarity (when embeddings exist) blended
- * with lexical overlap, plus a small boost for chunks in files that have findings.
+ * Hybrid retrieval: BM25, embedding similarity and finding locations,
+ * merged by reciprocal rank fusion so their differing score scales don't matter.
  */
 export async function retrieveChunks(
   reviewId: string,
-  query: string,
+  message: string,
   snapshot: RepoSnapshot,
   findings: FindingRef[],
-  topK = 6
-): Promise<RetrievedChunk[]> {
-  const index = await getReviewIndex(reviewId, snapshot, findings);
-  if (index.chunks.length === 0) return [];
+  { history = [], topK = 8 }: { history?: ChatTurn[]; topK?: number } = {}
+): Promise<Retrieval> {
+  const index = getIndex(reviewId, snapshot, findings);
+  const { chunks, coverage } = index;
+  if (chunks.length === 0) return { chunks: [], mode: 'keyword', coverage };
 
-  let queryVec: number[] | null = null;
-  if (index.vectors) {
-    try {
-      queryVec = await new GoogleGenerativeAIEmbeddings({
-        apiKey: config.geminiApiKey,
-        model: config.geminiEmbeddingModel,
-      }).embedQuery(query);
-    } catch (err) {
-      console.warn('RAG: query embedding failed, using lexical retrieval:', (err as Error).message);
-    }
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([
+    ensureEmbedded(index),
+    new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, FIRST_ANSWER_WAIT_MS);
+    }),
+  ]);
+  clearTimeout(timer);
+
+  const { weights, semantic } = buildQuery(message, history, snapshot.files.map((f) => f.relativePath));
+  const queryVector = index.vectors.some(Boolean) ? await embedQuery(semantic) : null;
+
+  const lists: { ids: number[]; weight: number }[] = [
+    { ids: ranked(index.bm25.score(weights)).slice(0, 50), weight: 1 },
+    { ids: findingRanking(chunks, findings).slice(0, 10), weight: FINDING_WEIGHT },
+  ];
+  if (queryVector) {
+    const similarity = new Map<number, number>();
+    index.vectors.forEach((v, i) => {
+      if (v) similarity.set(i, cosine(queryVector, v));
+    });
+    lists.push({ ids: ranked(similarity).slice(0, 50), weight: 1 });
   }
 
-  const scored = index.chunks.map((chunk, i) => {
-    const lex = lexicalScore(query, chunk);
-    const sem = queryVec && index.vectors ? cosine(queryVec, index.vectors[i]) : 0;
-    const finding = findings.find(f => f.file.includes(chunk.file) || chunk.file.includes(f.file));
-    const boost = finding ? (['critical', 'high'].includes(finding.severity) ? 0.06 : 0.03) : 0;
-    const score = queryVec ? 0.75 * sem + 0.25 * lex + boost : lex + boost;
-    return { ...chunk, score };
-  });
+  const fused = new Map<number, number>();
+  for (const { ids, weight } of lists) {
+    ids.forEach((id, rank) => fused.set(id, (fused.get(id) ?? 0) + weight / (RRF_K + rank + 1)));
+  }
 
-  return scored.sort((a, b) => b.score - a.score).slice(0, topK).filter(c => c.score > 0);
+  // A repository small enough to send whole is sent whole, so a poor match never hides code from the model.
+  const sendAll = chunks.reduce((sum, c) => sum + c.text.length, 0) <= MAX_CONTEXT_CHARS;
+  const order = ranked(fused);
+  if (sendAll) order.push(...chunks.map((_, i) => i).filter((i) => !fused.has(i)));
+
+  const picked: Retrieval['chunks'] = [];
+  let chars = 0;
+  for (const id of order) {
+    const chunk = chunks[id];
+    if (!sendAll && picked.filter((p) => p.file === chunk.file).length >= MAX_PER_FILE) continue;
+    if (chars + chunk.text.length > MAX_CONTEXT_CHARS) continue;
+    picked.push({ ...chunk, score: fused.get(id) ?? 0 });
+    chars += chunk.text.length;
+    if (!sendAll && picked.length >= topK) break;
+  }
+
+  return { chunks: picked, mode: queryVector ? 'hybrid' : 'keyword', coverage };
 }

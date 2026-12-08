@@ -3,6 +3,8 @@ import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import { config } from '@/lib/config';
 import { storage } from '@/lib/storage';
 import { retrieveChunks } from '@/services/rag/ragIndex';
+import { buildSystemPrompt, chatRequestSchema } from '@/services/rag/chatContext';
+import { streamAnswer } from '@/services/rag/chatStream';
 
 export async function POST(
   request: NextRequest,
@@ -10,14 +12,11 @@ export async function POST(
 ) {
   const { id } = await params;
   try {
-    const { message, history = [] } = await request.json() as {
-      message: string;
-      history: { role: 'user' | 'assistant'; content: string }[];
-    };
-
-    if (!message?.trim()) {
-      return NextResponse.json({ error: 'Message is required' }, { status: 400 });
+    const body = chatRequestSchema.safeParse(await request.json().catch(() => null));
+    if (!body.success) {
+      return NextResponse.json({ error: body.error.issues[0]?.message || 'Invalid request' }, { status: 400 });
     }
+    const { message, history } = body.data;
 
     const review = await storage.getReview(id);
     if (!review) {
@@ -26,45 +25,6 @@ export async function POST(
 
     const findings = await storage.getFindings(id);
     const snapshot = storage.getRepoSnapshot(id);
-
-    // Build findings context (always included — small and structured)
-    const findingsContext = findings.length > 0
-      ? JSON.stringify(findings.map(f => ({
-          id: f.id, title: f.title, severity: f.severity, category: f.category,
-          file: f.file, start_line: f.start_line, explanation: f.explanation,
-          recommended_fix: f.recommended_fix, suggested_patch: f.suggested_patch,
-        })), null, 2)
-      : 'No findings recorded for this review.';
-
-    // RAG: retrieve the most relevant code chunks (embeddings + lexical hybrid)
-    let fileSection = '';
-    if (snapshot?.files.length) {
-      const chunks = await retrieveChunks(id, message, snapshot, findings);
-      if (chunks.length > 0) {
-        fileSection = '\n\n## RETRIEVED CODE SNIPPETS (most relevant to the question):\n' +
-          chunks.map(c =>
-            `### ${c.file} (lines ${c.startLine}-${c.endLine})\n\`\`\`\n${c.text}\n\`\`\``
-          ).join('\n\n');
-      }
-    }
-
-    const historyText = history
-      .map(m => `${m.role === 'user' ? 'User' : 'Assistant'}: ${m.content}`)
-      .join('\n');
-
-    const systemPrompt = `You are an expert code review assistant for: ${review.repositorySource}
-You have full context of this repository's AI-powered security and quality review.
-Be specific. Reference exact file names and line numbers. Format code in fenced code blocks.
-
-## REVIEW SUMMARY:
-- Repository: ${review.repositorySource}
-- Overall Risk: ${review.summary?.overallRisk || 'unknown'}
-- Total Findings: ${findings.length}
-- Files Affected: ${review.summary?.filesAffected || 0}
-
-## ALL FINDINGS (JSON):
-${findingsContext}${fileSection}
-${historyText ? `\n## CONVERSATION HISTORY:\n${historyText}` : ''}`;
 
     if (config.isMockLlm) {
       let mockResponse = '';
@@ -140,63 +100,43 @@ ${historyText ? `\n## CONVERSATION HISTORY:\n${historyText}` : ''}`;
       'gemini-3.1-flash-lite',
     ])).filter(Boolean);
 
-    const stream = new ReadableStream({
-      async start(controller) {
-        const encoder = new TextEncoder();
-        try {
-          let streamResponse = null;
-          let lastError: any = null;
+    const startedAt = Date.now();
+    const retrieval = snapshot?.files.length
+      ? await retrieveChunks(id, message, snapshot, findings, { history })
+      : null;
+    if (retrieval) {
+      console.info(`[RAG] review=${id} mode=${retrieval.mode} chunks=${retrieval.chunks.length} ms=${Date.now() - startedAt}`);
+    }
+    // Earlier turns are sent as real messages, never as part of the system prompt.
+    const messages = [
+      { role: 'system', content: buildSystemPrompt(review, findings, retrieval) },
+      ...history.filter((t) => t.content),
+      { role: 'user', content: message },
+    ];
 
-          for (const modelName of candidateModels) {
-            try {
-              const model = new ChatGoogleGenerativeAI({
-                apiKey: config.geminiApiKey,
-                model: modelName,
-                temperature: 0.3,
-                streaming: true,
-              });
-
-              streamResponse = await model.stream([
-                { role: 'system', content: systemPrompt },
-                { role: 'user', content: message },
-              ]);
-              break;
-            } catch (err: any) {
-              lastError = err;
-              if (err?.message?.includes('404') || err?.message?.includes('not found') || err?.message?.includes('ModelService') || err?.message?.includes('no longer available') || err?.message?.includes('429') || err?.message?.includes('Quota')) {
-                console.warn(`Model ${modelName} not available, trying next fallback...`);
-                continue;
-              }
-              throw err;
-            }
-          }
-
-          if (!streamResponse) {
-            throw lastError || new Error('No compatible Gemini model found');
-          }
-
-          for await (const chunk of streamResponse) {
-            const text = typeof chunk.content === 'string'
-              ? chunk.content
-              : (chunk.content as any[]).map((c: any) => c.type === 'text' ? c.text : '').join('');
-            if (text) controller.enqueue(encoder.encode(text));
-          }
-        } catch (err: any) {
-          controller.enqueue(encoder.encode(`\n\n[Error: ${err.message}]`));
-        } finally {
-          controller.close();
-        }
-      },
-    });
+    const stream = streamAnswer(
+      candidateModels,
+      (modelName, signal) =>
+        new ChatGoogleGenerativeAI({
+          apiKey: config.geminiApiKey,
+          model: modelName,
+          temperature: 0.3,
+          streaming: true,
+          maxRetries: 0, // falling back to another model replaces retrying
+        }).stream(messages, { signal }),
+      request.signal
+    );
 
     return new Response(stream, {
       headers: {
         'Content-Type': 'text/plain; charset=utf-8',
         'Cache-Control': 'no-cache',
         'X-Accel-Buffering': 'no',
+        'X-Retrieval-Mode': retrieval?.mode ?? 'none',
       },
     });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+  } catch (err) {
+    console.error(`[Chat] review=${id} failed:`, err);
+    return NextResponse.json({ error: 'Chat request failed' }, { status: 500 });
   }
 }
