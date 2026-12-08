@@ -17,6 +17,7 @@ import {
 } from './llmProvider';
 import { runFixGeneration } from './fixAgent';
 import { runModelVerification } from './verifier';
+import { runDiscoveryAgent } from './discoveryAgent';
 import { storage } from '@/lib/storage';
 import { registerRun, unregisterRun, raceCancel, throwIfCancelled, ReviewCancelledError } from './cancellation';
 
@@ -110,14 +111,15 @@ export async function executeReviewPipeline(
     await storage.updateReview(reviewId, {
       status: 'agent_review',
       progressPercent: 60,
-      currentPhase: 'Running Security, Bug, Quality & Dependency AI agents...',
+      currentPhase: 'Running rule checks while the discovery agent explores the code...',
     });
 
-    const [secCandidates, bugCandidates, qualCandidates, depCandidates] = await raceCancel(signal, Promise.all([
+    const [secCandidates, bugCandidates, qualCandidates, depCandidates, discovered] = await raceCancel(signal, Promise.all([
       runSecurityAgent(state, tools),
       runBugAgent(state, tools),
       runQualityAgent(state, tools),
       runDependencyAgent(state, tools),
+      runDiscoveryAgent({ files: snapshot.files, diff: diffResult.rawDiff, changedFiles: diffResult.changedFilePaths, signal }),
     ]));
 
     const rawCandidates = [...secCandidates, ...bugCandidates, ...qualCandidates, ...depCandidates];
@@ -134,18 +136,24 @@ export async function executeReviewPipeline(
         deduplicatedMap.set(key, f);
       }
     }
-    state.candidateFindings = Array.from(deduplicatedMap.values());
+    // Keep only what the discovery agent adds beyond the rule checks.
+    const byRules = Array.from(deduplicatedMap.values());
+    const novel = discovered.filter(
+      (d) => !byRules.some((f) => f.file === d.file && f.category === d.category && d.start_line >= f.start_line && d.start_line <= f.end_line)
+    );
+    for (const f of novel) f.introduced_by_commit = diffResult.changedFilePaths.includes(f.file) || f.introduced_by_commit;
+    state.candidateFindings = [...byRules, ...novel];
 
     // Step 8: Verification Agent
     await storage.updateReview(reviewId, {
       status: 'verification',
       progressPercent: 80,
-      currentPhase: 'Reviewing each candidate finding in its code context to filter false positives...',
+      currentPhase: 'Agent is investigating candidate findings to filter false positives...',
     });
 
-    // Stage 1: cheap rule-based counter-evidence. Stage 2: model reviews what is left, in context.
+    // Stage 1: cheap rule-based counter-evidence. Stage 2: an agent investigates what is left.
     const heuristicResult = await raceCancel(signal, runVerificationAgent(state.candidateFindings, tools));
-    const modelResult = await raceCancel(signal, runModelVerification(heuristicResult.verified, tools));
+    const modelResult = await raceCancel(signal, runModelVerification(heuristicResult.verified, tools, snapshot.files, signal));
     throwIfCancelled(signal);
     state.verifiedFindings = modelResult.verified;
     state.rejectedFindings = [...heuristicResult.rejected, ...modelResult.rejected];

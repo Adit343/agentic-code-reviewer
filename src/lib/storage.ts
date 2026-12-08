@@ -51,6 +51,25 @@ class StorageStore {
     );
   }
 
+  /** Removes a review and everything stored for it. Returns false if it didn't exist. */
+  async deleteReview(id: string): Promise<boolean> {
+    const existed = this.reviews.delete(id);
+    this.findings.delete(id);
+    this.toolRuns.delete(id);
+    this.agentRuns.delete(id);
+    this.repoSnapshots.delete(id);
+    return existed;
+  }
+
+  /** Removes every review that is no longer running. Returns the removed ids; running reviews are kept. */
+  async clearFinishedReviews(): Promise<string[]> {
+    const finished = Array.from(this.reviews.values())
+      .filter((r) => r.status === 'completed' || r.status === 'failed' || r.status === 'cancelled')
+      .map((r) => r.id);
+    for (const id of finished) await this.deleteReview(id);
+    return finished;
+  }
+
   // Finding methods
   async saveFindings(reviewId: string, findingsList: Finding[]): Promise<void> {
     this.findings.set(reviewId, findingsList);

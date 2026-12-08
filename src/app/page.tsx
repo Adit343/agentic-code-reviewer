@@ -13,10 +13,13 @@ import {
   Search,
   GitBranch,
   Calendar,
+  Trash2,
+  Loader2,
   ChevronLeft,
   ChevronRight,
 } from 'lucide-react';
 import Link from 'next/link';
+import { toast } from 'react-toastify';
 import { formatDateTime, formatDateTimeFull } from '@/lib/format';
 
 export default function DashboardPage() {
@@ -32,6 +35,36 @@ export default function DashboardPage() {
 
   const reviewsRef = useRef<Review[]>([]);
   reviewsRef.current = reviews;
+
+  const [clearArmed, setClearArmed] = useState(false);
+  const [clearing, setClearing] = useState(false);
+  const finishedCount = reviews.filter((r) => ['completed', 'failed', 'cancelled'].includes(r.status)).length;
+
+  async function clearList() {
+    // Two-step confirm: the first click arms the button, a second click within 4s clears.
+    if (!clearArmed) {
+      setClearArmed(true);
+      setTimeout(() => setClearArmed(false), 4000);
+      return;
+    }
+    setClearArmed(false);
+    setClearing(true);
+    try {
+      const res = await fetch('/api/reviews', { method: 'DELETE' });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not clear the list');
+      toast.success(
+        data.kept > 0
+          ? `Cleared ${data.removed} ${data.removed === 1 ? 'review' : 'reviews'}. ${data.kept} still running.`
+          : `Cleared ${data.removed} ${data.removed === 1 ? 'review' : 'reviews'}`
+      );
+      setReviews((prev) => prev.filter((r) => !['completed', 'failed', 'cancelled'].includes(r.status)));
+    } catch (err: any) {
+      toast.error(err.message || 'Could not clear the list');
+    } finally {
+      setClearing(false);
+    }
+  }
 
   async function fetchReviews() {
     try {
@@ -168,6 +201,21 @@ export default function DashboardPage() {
                 onChange={setStatusFilter}
                 className="w-full sm:w-44"
               />
+
+              <button
+                type="button"
+                onClick={clearList}
+                disabled={clearing || finishedCount === 0}
+                title={finishedCount === 0 ? 'Nothing to clear' : 'Remove finished reviews from the list. Running reviews are kept.'}
+                className={`inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-lg border px-3 py-2.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+                  clearArmed
+                    ? 'border-rose-600 bg-rose-600 text-white hover:bg-rose-500'
+                    : 'border-zinc-800 text-zinc-300 hover:bg-zinc-800'
+                }`}
+              >
+                {clearing ? <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden /> : <Trash2 className="h-3.5 w-3.5" aria-hidden />}
+                {clearing ? 'Clearing…' : clearArmed ? `Click again to clear ${finishedCount}` : 'Clear list'}
+              </button>
             </div>
           </div>
 

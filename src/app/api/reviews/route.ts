@@ -4,11 +4,20 @@ import { storage } from '@/lib/storage';
 import { executeReviewPipeline } from '@/agents/graph';
 import { ReviewCancelledError } from '@/agents/cancellation';
 import { validateRepositoryExistence } from '@/services/repository/acquisition';
+import { invalidateReviewIndex } from '@/services/rag/ragIndex';
 import { v4 as uuidv4 } from 'uuid';
 
 export async function GET() {
   const reviews = await storage.listReviews();
   return NextResponse.json(reviews);
+}
+
+/** Clears the review list. Reviews that are still running are left alone. */
+export async function DELETE() {
+  const removedIds = await storage.clearFinishedReviews();
+  removedIds.forEach(invalidateReviewIndex);
+  const kept = (await storage.listReviews()).length;
+  return NextResponse.json({ removed: removedIds.length, kept });
 }
 
 export async function POST(req: NextRequest) {

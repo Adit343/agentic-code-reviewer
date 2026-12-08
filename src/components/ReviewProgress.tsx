@@ -4,7 +4,7 @@ import { ReviewStatus } from '@/types/domain';
 const PIPELINE_STEPS = [
   { key: 'acquisiton', label: 'Acquisition', desc: 'Git checkout & SHA' },
   { key: 'static_analysis', label: 'Static analysis', desc: 'Pattern scan & code index' },
-  { key: 'agent_review', label: 'Candidate detection', desc: 'Security, bug & quality rules' },
+  { key: 'agent_review', label: 'Candidate detection', desc: 'Rule checks & discovery agent' },
   { key: 'verification', label: 'Model review', desc: 'Checks each finding in context' },
   { key: 'completed', label: 'Report', desc: 'Final results' },
 ];
