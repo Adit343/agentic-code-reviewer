@@ -10,9 +10,10 @@ vi.mock('./embeddings', () => ({ embedMissing: mocks.embedMissing, embedQuery: m
 
 import { chunkFile, MAX_CHUNK_CHARS, MAX_CHUNK_LINES } from './chunker';
 import { tokenize } from './bm25';
-import { isSensitiveFile, redactSecrets } from './redact';
+import { isSensitiveFile, redactReversible, redactSecrets } from '@/lib/redact';
 import { chunkSnapshot, retrieveChunks, invalidateReviewIndex } from './ragIndex';
 import { buildSystemPrompt, chatRequestSchema } from './chatContext';
+import { database } from '@/lib/db';
 
 const fn = (name: string, body: string, lines = 30) =>
   [`export function ${name}() {`, `  ${body}`, ...Array.from({ length: lines }, (_, i) => `  step${i}();`), '}', ''].join('\n');
@@ -36,6 +37,7 @@ const ask = async (q: string, options = {}, findings: { file: string; severity: 
 
 beforeEach(() => {
   invalidateReviewIndex('r');
+  database().exec('DELETE FROM embeddings');
   mocks.config.isMockLlm = true;
   mocks.embedMissing.mockReset();
   mocks.embedQuery.mockReset();
@@ -137,6 +139,28 @@ describe('semantic retrieval', () => {
     vi.advanceTimersByTime(61_000);
     expect((await ask('invoice')).mode).toBe('hybrid');
     vi.useRealTimers();
+  });
+});
+
+describe('persistence', () => {
+  it('reuses stored vectors after the in-memory index is gone', async () => {
+    mocks.config.isMockLlm = false;
+    mocks.embedQuery.mockResolvedValue([1, 0]);
+    mocks.embedMissing.mockImplementation(async (docs: string[], vectors: (number[] | null)[]) => {
+      docs.forEach((_, i) => (vectors[i] ??= [1, 0]));
+    });
+    await ask('invoice');
+    invalidateReviewIndex('r'); // as after a restart
+    mocks.embedMissing.mockClear();
+    expect((await ask('invoice')).mode).toBe('hybrid');
+    expect(mocks.embedMissing).not.toHaveBeenCalled();
+  });
+
+  it('restores hidden values in model answers', () => {
+    const source = 'const password = "correct-horse-battery";\nconst db = "postgres://u:p4ssw0rd@h/d";';
+    const { text, restore } = redactReversible(source);
+    expect(text).not.toMatch(/correct-horse|p4ssw0rd/);
+    expect(restore(text)).toBe(source);
   });
 });
 

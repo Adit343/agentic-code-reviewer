@@ -1,5 +1,6 @@
 import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import { config } from '@/lib/config';
+import { coolDown, healthyFirst, isStalledOrExhausted } from './modelHealth';
 
 const DEFAULT_TIMEOUT_MS = 90_000;
 
@@ -11,11 +12,11 @@ export function withTimeout<T>(promise: Promise<T>, ms: number): Promise<T> {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+const FALLBACK_MODELS = ['gemini-3.5-flash', 'gemini-flash-lite-latest'];
+
 /** Models to try, in order of preference. */
-export function candidateModels(): string[] {
-  return Array.from(
-    new Set([config.geminiModel, config.geminiChatModel, 'gemini-3.8-flash', 'gemini-3.5-flash', 'gemini-flash-lite-latest'])
-  ).filter(Boolean);
+export function candidateModels(preferred = config.geminiModel): string[] {
+  return Array.from(new Set([preferred, config.geminiModel, ...FALLBACK_MODELS])).filter(Boolean);
 }
 
 export function createChatModel(model: string, maxRetries?: number): ChatGoogleGenerativeAI {
@@ -29,18 +30,19 @@ export function isModelUnavailable(err: unknown): boolean {
 
 /** One deterministic (temperature 0) model call, falling back through candidate models if one is unavailable. */
 export async function askModel(prompt: string, timeoutMs = DEFAULT_TIMEOUT_MS): Promise<string> {
-  let lastErr: any = null;
-  for (const modelName of candidateModels()) {
+  let lastErr: unknown = null;
+  for (const modelName of healthyFirst(candidateModels())) {
     try {
       const model = createChatModel(modelName);
       // The SDK does not reliably honour abort signals, so enforce the timeout ourselves.
       const response = await withTimeout(model.invoke(prompt), timeoutMs);
       return typeof response.content === 'string'
         ? response.content
-        : (response.content as any[]).map((c) => c.text || '').join('');
-    } catch (err: any) {
+        : (response.content as { text?: string }[]).map((c) => c.text || '').join('');
+    } catch (err) {
       lastErr = err;
-      if (!isModelUnavailable(err)) throw err;
+      if (!isModelUnavailable(err) && !isStalledOrExhausted(err)) throw err;
+      coolDown(modelName, err);
     }
   }
   throw lastErr || new Error('No Gemini model available.');

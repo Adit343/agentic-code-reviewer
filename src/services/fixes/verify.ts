@@ -9,7 +9,7 @@ const SCRIPT_FILE = /\.(tsx?|jsx?|mjs|cjs)$/i;
 
 let tsModule: Promise<typeof import('typescript') | null> | null = null;
 function loadTypescript() {
-  tsModule ??= import('typescript').then((m) => ((m as any).default ?? m) as typeof import('typescript')).catch(() => null);
+  tsModule ??= import('typescript').then((m) => ((m as { default?: unknown }).default ?? m) as typeof import('typescript')).catch(() => null);
   return tsModule;
 }
 
@@ -59,10 +59,11 @@ export async function createTypeChecker(root: string, timeoutMs = 120_000): Prom
           maxBuffer: 64 * 1024 * 1024,
         });
         out = res.stdout;
-      } catch (err: any) {
+      } catch (err) {
         // tsc exits non-zero whenever there are type errors — that is still a usable result.
-        if (err.killed || typeof err.stdout !== 'string') return null;
-        out = err.stdout;
+        const failed = err as { killed?: boolean; stdout?: unknown };
+        if (failed.killed || typeof failed.stdout !== 'string') return null;
+        out = failed.stdout;
       }
       const diagnostics: TscDiagnostic[] = [];
       for (const line of out.split('\n')) {

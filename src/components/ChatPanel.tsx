@@ -92,11 +92,11 @@ export default function ChatPanel({ reviewId }: ChatPanelProps) {
           });
         }
       }
-    } catch (err: any) {
+    } catch (err) {
       setMessages(prev => {
         const updated = [...prev];
         if (updated.length > 0 && updated[updated.length - 1].role === 'assistant') {
-          updated[updated.length - 1].content = `Error: ${err.message || 'Failed to get response'}`;
+          updated[updated.length - 1].content = `Error: ${(err as NodeJS.ErrnoException).message || 'Failed to get response'}`;
         }
         return updated;
       });

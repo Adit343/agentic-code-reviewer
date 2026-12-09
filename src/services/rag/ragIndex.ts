@@ -3,7 +3,8 @@ import type { RepoSnapshot } from '@/services/repository/snapshot';
 import { Bm25, tokenize } from './bm25';
 import { chunkFile, type CodeChunk } from './chunker';
 import { embedMissing, embedQuery } from './embeddings';
-import { isSensitiveFile, redactSecrets } from './redact';
+import { loadVectors, saveVectors } from './vectorCache';
+import { isSensitiveFile, redactSecrets } from '@/lib/redact';
 
 export type { CodeChunk } from './chunker';
 
@@ -85,7 +86,7 @@ function getIndex(reviewId: string, snapshot: RepoSnapshot, findings: FindingRef
       chunks,
       coverage,
       bm25: new Bm25(chunks.map(chunkDoc)),
-      vectors: chunks.map(() => null),
+      vectors: loadVectors(reviewId, chunks.map(chunkDoc)),
       embedding: null,
       retryAfter: 0,
     };
@@ -98,12 +99,17 @@ function getIndex(reviewId: string, snapshot: RepoSnapshot, findings: FindingRef
 }
 
 /** Starts or resumes embedding. A partial failure is retried after a cooldown, never cached for good. */
-function ensureEmbedded(index: ReviewIndex): Promise<void> {
+function ensureEmbedded(reviewId: string, index: ReviewIndex): Promise<void> {
   if (config.isMockLlm) return Promise.resolve();
   if (index.embedding) return index.embedding;
   if (index.vectors.every(Boolean) || Date.now() < index.retryAfter) return Promise.resolve();
 
-  index.embedding = embedMissing(index.chunks.map(chunkDoc), index.vectors)
+  const documents = index.chunks.map(chunkDoc);
+  index.embedding = embedMissing(documents, index.vectors)
+    .then(() => {
+      // Skip if the review was deleted while embedding was running.
+      if (indexes.get(reviewId) === index) saveVectors(reviewId, documents, index.vectors);
+    })
     .catch((err) => console.warn('[RAG] Embedding failed:', (err as Error).message))
     .finally(() => {
       index.embedding = null;
@@ -181,7 +187,7 @@ export async function retrieveChunks(
 
   let timer: ReturnType<typeof setTimeout> | undefined;
   await Promise.race([
-    ensureEmbedded(index),
+    ensureEmbedded(reviewId, index),
     new Promise<void>((resolve) => {
       timer = setTimeout(resolve, FIRST_ANSWER_WAIT_MS);
     }),

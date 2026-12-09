@@ -66,8 +66,8 @@ export function NewReviewModal({ isOpen, onClose }: { isOpen: boolean; onClose: 
       toast.success('Audit pipeline initiated successfully!');
       onClose();
       router.push(`/reviews/${data.id}`);
-    } catch (err: any) {
-      const msg = err.message || 'Failed to initiate review. Please check the path and try again.';
+    } catch (err) {
+      const msg = (err as NodeJS.ErrnoException).message || 'Failed to initiate review. Please check the path and try again.';
       setValidationError(msg);
       toast.error(msg);
     } finally {
@@ -112,7 +112,7 @@ export function NewReviewModal({ isOpen, onClose }: { isOpen: boolean; onClose: 
                     key={item.id}
                     type="button"
                     onClick={() => {
-                      setProvider(item.id as any);
+                      setProvider(item.id as 'local' | 'github' | 'gitlab' | 'url');
                       setValidationError(null);
                     }}
                     className={`flex flex-col items-center justify-center gap-2 rounded-lg border p-3.5 text-xs font-medium transition-all cursor-pointer ${

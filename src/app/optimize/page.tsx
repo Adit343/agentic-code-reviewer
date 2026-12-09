@@ -141,8 +141,8 @@ function OptimizerContent() {
       if (!res.ok) throw new Error(data.error || 'Failed to start optimization');
 
       setOptimizationId(data.optimizationId);
-    } catch (err: any) {
-      toast.error(err.message || 'Failed to start optimization');
+    } catch (err) {
+      toast.error((err as NodeJS.ErrnoException).message || 'Failed to start optimization');
       setStep('input');
     }
   };
@@ -201,8 +201,8 @@ function OptimizerContent() {
         const data = await res.json();
         throw new Error(data.error || 'Failed to trigger analysis');
       }
-    } catch (err: any) {
-      toast.error(err.message || 'Analysis trigger failed');
+    } catch (err) {
+      toast.error((err as NodeJS.ErrnoException).message || 'Analysis trigger failed');
       setStep('select-files');
     }
   };

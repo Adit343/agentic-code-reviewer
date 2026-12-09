@@ -1,16 +1,13 @@
 import { NextResponse } from 'next/server';
-import { config } from '@/lib/config';
+import { database } from '@/lib/db';
 
+/** Public, so it reveals nothing about configuration. */
 export async function GET() {
-  return NextResponse.json({
-    status: 'ok',
-    timestamp: new Date().toISOString(),
-    environment: config.nodeEnv,
-    engineMode: config.isMockLlm ? 'Deterministic SAST + Heuristic AI' : 'Live Google Gemini AI Engine',
-    sastAnalysisEngine: 'Active (Pattern rules + code index)',
-    dependencySecurityEngine: 'Active (Package Manifest OSV CVE Lookup)',
-    llmProvider: config.isMockLlm ? 'Heuristic Rule Agent (Add GEMINI_API_KEY for Gemini Pro)' : `Google Gemini (${config.geminiModel})`,
-    hasGeminiApiKey: !config.isMockLlm,
-    model: config.geminiModel,
-  });
+  try {
+    database().prepare('SELECT 1').get();
+    return NextResponse.json({ status: 'ok' });
+  } catch (err) {
+    console.error('[Health] Database unavailable:', err);
+    return NextResponse.json({ status: 'error' }, { status: 503 });
+  }
 }

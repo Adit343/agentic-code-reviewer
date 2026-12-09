@@ -1,15 +1,17 @@
+import { database, Table } from '@/lib/db';
+import { isSensitiveFile } from '@/lib/redact';
 import { Review, Finding, ReviewProject, ToolRun, AgentRun } from '@/types/domain';
 import type { RepoSnapshot } from '@/services/repository/snapshot';
 import type { OptimizationReport } from '@/types/domain';
 
 class StorageStore {
-  private projects: Map<string, ReviewProject> = new Map();
-  private reviews: Map<string, Review> = new Map();
-  private findings: Map<string, Finding[]> = new Map(); // reviewId -> Finding[]
-  private toolRuns: Map<string, ToolRun[]> = new Map(); // reviewId -> ToolRun[]
-  private agentRuns: Map<string, AgentRun[]> = new Map(); // reviewId -> AgentRun[]
-  private repoSnapshots: Map<string, RepoSnapshot> = new Map();
-  private optimizations: Map<string, OptimizationReport> = new Map();
+  private projects = new Table<ReviewProject>('project');
+  private reviews = new Table<Review>('review');
+  private findings = new Table<Finding[]>('findings'); // reviewId -> Finding[]
+  private toolRuns = new Table<ToolRun[]>('toolRuns');
+  private agentRuns = new Table<AgentRun[]>('agentRuns');
+  private repoSnapshots = new Table<RepoSnapshot>('snapshot');
+  private optimizations = new Table<OptimizationReport>('optimization');
 
   // Project methods
   async createProject(project: ReviewProject): Promise<ReviewProject> {
@@ -22,7 +24,7 @@ class StorageStore {
   }
 
   async listProjects(): Promise<ReviewProject[]> {
-    return Array.from(this.projects.values());
+    return this.projects.values();
   }
 
   // Review methods
@@ -46,7 +48,7 @@ class StorageStore {
   }
 
   async listReviews(): Promise<Review[]> {
-    return Array.from(this.reviews.values()).sort(
+    return this.reviews.values().sort(
       (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
     );
   }
@@ -58,12 +60,13 @@ class StorageStore {
     this.toolRuns.delete(id);
     this.agentRuns.delete(id);
     this.repoSnapshots.delete(id);
+    database().prepare('DELETE FROM embeddings WHERE review_id = ?').run(id);
     return existed;
   }
 
   /** Removes every review that is no longer running. Returns the removed ids; running reviews are kept. */
   async clearFinishedReviews(): Promise<string[]> {
-    const finished = Array.from(this.reviews.values())
+    const finished = this.reviews.values()
       .filter((r) => r.status === 'completed' || r.status === 'failed' || r.status === 'cancelled')
       .map((r) => r.id);
     for (const id of finished) await this.deleteReview(id);
@@ -84,6 +87,7 @@ class StorageStore {
     const finding = list.find((f) => f.id === findingId);
     if (finding) {
       finding.status = status;
+      this.findings.set(reviewId, list);
       return finding;
     }
     return null;
@@ -113,11 +117,31 @@ class StorageStore {
 
   // Repo Snapshot methods
   saveRepoSnapshot(reviewId: string, snapshot: RepoSnapshot): void {
-    this.repoSnapshots.set(reviewId, snapshot);
+    // Credential files stay in memory for the running review but are never written to disk.
+    const persisted = { ...snapshot, files: snapshot.files.filter((f) => !isSensitiveFile(f.relativePath)) };
+    this.repoSnapshots.set(reviewId, snapshot, persisted);
   }
 
   getRepoSnapshot(reviewId: string): RepoSnapshot | undefined {
     return this.repoSnapshots.get(reviewId);
+  }
+
+  /** Called once at server start: work that was running when the process stopped will never finish. */
+  async recoverInterrupted(): Promise<void> {
+    const reason = 'Interrupted by a server restart. Please run it again.';
+    for (const review of this.reviews.values()) {
+      if (!['completed', 'failed', 'cancelled'].includes(review.status)) {
+        await this.updateReview(review.id, { status: 'failed', currentPhase: reason, error: reason });
+      } else if (review.fixGeneration?.status === 'running') {
+        await this.updateReview(review.id, { fixGeneration: { ...review.fixGeneration, status: 'done' } });
+      }
+    }
+    for (const report of this.optimizations.values()) {
+      // 'analyzing' with no files chosen yet is just waiting for the user, so it is left alone.
+      const running = report.status === 'pending' || report.status === 'acquiring' ||
+        (report.status === 'analyzing' && report.analyzedFiles.length > 0);
+      if (running) this.updateOptimization(report.id, { status: 'failed', error: reason });
+    }
   }
 
   // Optimization methods
@@ -140,10 +164,6 @@ class StorageStore {
   }
 }
 
-// Global singleton instance for development persistence across fast reloads
-const globalStore = (global as any).__reviewerStorageStore || new StorageStore();
-if (process.env.NODE_ENV !== 'production') {
-  (global as any).__reviewerStorageStore = globalStore;
-}
-
-export const storage = globalStore as StorageStore;
+// One instance per process, so dev hot reloads and separate route bundles share its cache.
+const g = globalThis as unknown as { __reviewerStorage?: StorageStore };
+export const storage = (g.__reviewerStorage ??= new StorageStore());

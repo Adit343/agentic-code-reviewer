@@ -3,7 +3,7 @@
  */
 import { z } from 'zod';
 import type { Finding, Review } from '@/types/domain';
-import { redactSecrets } from './redact';
+import { redactSecrets } from '@/lib/redact';
 import type { ChatTurn, Retrieval } from './ragIndex';
 
 const MAX_MESSAGE_CHARS = 4_000;

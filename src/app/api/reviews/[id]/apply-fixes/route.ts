@@ -5,6 +5,7 @@ import simpleGit from 'simple-git';
 import { z } from 'zod';
 import { storage } from '@/lib/storage';
 import { validateLocalPath } from '@/services/repository/acquisition';
+import { assertLocalPathAllowed } from '@/services/repository/access';
 import { applyFixesToDisk, buildPatch } from '@/services/fixes/fixEngine';
 
 const BodySchema = z.object({
@@ -21,7 +22,7 @@ async function resolveTargetRoot(provider: string, source: string, targetPath?: 
   if (!raw) {
     throw new Error('This review came from a remote repository. Enter the path of your local checkout, or download the patch instead.');
   }
-  const root = validateLocalPath(raw);
+  const root = await assertLocalPathAllowed(validateLocalPath(raw));
   const stats = await fs.stat(root).catch(() => null);
   if (!stats?.isDirectory()) throw new Error(`Target path is not a directory: "${raw}".`);
   return root;
@@ -98,8 +99,8 @@ export async function POST(req: NextRequest, { params }: { params: Promise<{ id:
     }
 
     return NextResponse.json({ root, dirtyFiles, outcomes, typeCheck, branch: branchNow });
-  } catch (err: any) {
-    const message = err instanceof z.ZodError ? err.issues[0]?.message : err.message;
+  } catch (err) {
+    const message = err instanceof z.ZodError ? err.issues[0]?.message : (err as NodeJS.ErrnoException).message;
     return NextResponse.json({ error: message || 'Failed to apply fixes' }, { status: 400 });
   }
 }

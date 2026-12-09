@@ -1,14 +1,12 @@
 import { tool } from '@langchain/core/tools';
 import { z } from 'zod';
 import type { SnapshotFile } from '@/services/repository/snapshot';
+import { isSensitiveFile, redactSecrets } from '@/lib/redact';
 
 const MAX_READ_LINES = 150;
 const MAX_MATCHES = 40;
 const MAX_LISTED_FILES = 100;
 const MAX_LINE_CHARS = 300;
-
-/** Env files often hold live secrets; the model has no need to see them. */
-export const isSecretFile = (path: string) => /(^|\/)\.env(\.|$)/i.test(path);
 
 const clip = (line: string) => (line.length > MAX_LINE_CHARS ? `${line.slice(0, MAX_LINE_CHARS)}…` : line);
 
@@ -19,7 +17,7 @@ const clip = (line: string) => (line.length > MAX_LINE_CHARS ? `${line.slice(0, 
  * untrusted repository text, so there is deliberately no filesystem access and no regex evaluation.
  */
 export function createInvestigationTools(snapshot: SnapshotFile[]) {
-  const files = new Map(snapshot.filter((f) => !isSecretFile(f.relativePath)).map((f) => [f.relativePath, f.content]));
+  const files = new Map(snapshot.filter((f) => !isSensitiveFile(f.relativePath)).map((f) => [f.relativePath, redactSecrets(f.content)]));
 
   const readFile = tool(
     async ({ path, start_line, end_line }) => {

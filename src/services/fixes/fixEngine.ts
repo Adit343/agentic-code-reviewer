@@ -150,8 +150,8 @@ export async function applyFixesToDisk(root: string, findings: Finding[]): Promi
     try {
       const abs = await resolveInsideRoot(root, file);
       states.push({ file, abs, original: await fs.readFile(abs, 'utf8'), findings: list });
-    } catch (err: any) {
-      const reason = err?.code === 'ENOENT' ? 'File does not exist in the target repository.' : err.message || 'Cannot read file.';
+    } catch (err) {
+      const reason = (err as NodeJS.ErrnoException)?.code === 'ENOENT' ? 'File does not exist in the target repository.' : (err as NodeJS.ErrnoException).message || 'Cannot read file.';
       for (const f of list) skip(f, reason);
     }
   }
@@ -264,7 +264,7 @@ export async function buildPatch(
   try {
     for (const [file, next] of edited) {
       for (const [side, text] of [['a', originals.get(file)!], ['b', next]] as const) {
-        const dest = path.join(tmp, side, file);
+        const dest = path.join(/*turbopackIgnore: true*/ tmp, side, file);
         await fs.mkdir(path.dirname(dest), { recursive: true });
         await fs.writeFile(dest, text, 'utf8');
       }
@@ -272,9 +272,10 @@ export async function buildPatch(
     let patch = '';
     try {
       await execFileAsync('git', ['diff', '--no-index', '--no-color', '--no-prefix', 'a', 'b'], { cwd: tmp, maxBuffer: 32 * 1024 * 1024 });
-    } catch (err: any) {
+    } catch (err) {
       // `git diff --no-index` exits with 1 when the trees differ, which is the expected case.
-      if (typeof err.stdout === 'string' && err.code === 1) patch = err.stdout;
+      const failed = err as { stdout?: unknown; code?: unknown };
+      if (typeof failed.stdout === 'string' && failed.code === 1) patch = failed.stdout;
       else throw err;
     }
     return { patch, outcomes };

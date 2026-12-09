@@ -2,6 +2,8 @@ import fs from 'fs/promises';
 import path from 'path';
 import simpleGit, { SimpleGit } from 'simple-git';
 import { spawn, execFile } from 'child_process';
+import { config } from '@/lib/config';
+import { assertLocalPathAllowed, assertPublicGitUrl } from './access';
 
 export interface AcquisitionResult {
   workspacePath: string;
@@ -49,7 +51,7 @@ export async function validateRepositoryExistence(
 
   if (provider === 'local') {
     try {
-      const canonicalPath = validateLocalPath(trimmed);
+      const canonicalPath = await assertLocalPathAllowed(validateLocalPath(trimmed));
       let stats;
       try {
         stats = await fs.stat(canonicalPath);
@@ -83,10 +85,10 @@ export async function validateRepositoryExistence(
       }
 
       return { valid: true, resolvedPath: canonicalPath };
-    } catch (err: any) {
+    } catch (err) {
       return {
         valid: false,
-        error: err.message || `Invalid local path: "${trimmed}".`,
+        error: (err as NodeJS.ErrnoException).message || `Invalid local path: "${trimmed}".`,
       };
     }
   }
@@ -102,7 +104,7 @@ export async function validateRepositoryExistence(
       };
     }
     const [owner, repo] = parts;
-    const testUrl = `https://github.com/${owner}/${repo}.git/info/refs?service=git-upload-pack`;
+    const testUrl = `https://github.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}.git/info/refs?service=git-upload-pack`;
 
     try {
       const controller = new AbortController();
@@ -126,8 +128,8 @@ export async function validateRepositoryExistence(
         valid: false,
         error: `GitHub returned status ${res.status} for "${owner}/${repo}". Please check the repository address.`,
       };
-    } catch (err: any) {
-      if (err.name === 'AbortError') {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).name === 'AbortError') {
         return {
           valid: false,
           error: `Connection timed out while verifying GitHub repository "${owner}/${repo}". Please check your internet connection.`,
@@ -135,7 +137,7 @@ export async function validateRepositoryExistence(
       }
       return {
         valid: false,
-        error: `Could not verify GitHub repository "${owner}/${repo}": ${err.message || 'Network error'}.`,
+        error: `Could not verify GitHub repository "${owner}/${repo}": ${(err as NodeJS.ErrnoException).message || 'Network error'}.`,
       };
     }
   }
@@ -175,8 +177,8 @@ export async function validateRepositoryExistence(
         valid: false,
         error: `GitLab returned status ${res.status} for "${projectPath}". Please check the repository path.`,
       };
-    } catch (err: any) {
-      if (err.name === 'AbortError') {
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).name === 'AbortError') {
         return {
           valid: false,
           error: `Connection timed out while verifying GitLab repository "${projectPath}". Please check your internet connection.`,
@@ -184,25 +186,25 @@ export async function validateRepositoryExistence(
       }
       return {
         valid: false,
-        error: `Could not verify GitLab repository "${projectPath}": ${err.message || 'Network error'}.`,
+        error: `Could not verify GitLab repository "${projectPath}": ${(err as NodeJS.ErrnoException).message || 'Network error'}.`,
       };
     }
   }
 
   if (provider === 'url') {
-    if (!trimmed.startsWith('https://') && !trimmed.startsWith('http://') && !trimmed.startsWith('git@')) {
-      return {
-        valid: false,
-        error: `Unsupported or invalid Git URL scheme for "${trimmed}". Please enter an HTTP or HTTPS Git repository URL (e.g. "https://github.com/owner/repo.git").`,
-      };
+    try {
+      await assertPublicGitUrl(trimmed);
+    } catch (err) {
+      return { valid: false, error: (err as Error).message };
     }
 
-    if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+    {
       const testUrl = trimmed.replace(/\.git$/, '') + '.git/info/refs?service=git-upload-pack';
       try {
         const controller = new AbortController();
         const timeoutId = setTimeout(() => controller.abort(), 7000);
-        const res = await fetch(testUrl, { signal: controller.signal });
+        // A redirect could lead to an internal address, so it is not followed.
+        const res = await fetch(testUrl, { signal: controller.signal, redirect: 'manual' });
         clearTimeout(timeoutId);
 
         if (res.status === 200) {
@@ -214,9 +216,9 @@ export async function validateRepositoryExistence(
             error: `Git repository at "${trimmed}" could not be accessed (HTTP ${res.status}). Please verify the URL exists and is publicly accessible.`,
           };
         }
-      } catch (err: any) {
+      } catch (err) {
         // If the smart HTTP probe fails, we allow clone step to attempt it, or report connection error if network is unreachable
-        if (err.name === 'AbortError') {
+        if ((err as NodeJS.ErrnoException).name === 'AbortError') {
           return {
             valid: false,
             error: `Connection timed out connecting to "${trimmed}". Please verify the URL and network connection.`,
@@ -283,6 +285,16 @@ function exportTree(repoRoot: string, treeish: string, dest: string): Promise<vo
   });
 }
 
+const CLONE_IDLE_TIMEOUT_MS = 60_000;
+
+async function directorySize(dir: string): Promise<number> {
+  let total = 0;
+  for (const entry of await fs.readdir(dir, { withFileTypes: true, recursive: true })) {
+    if (entry.isFile()) total += (await fs.stat(path.join(entry.parentPath, entry.name))).size;
+  }
+  return total;
+}
+
 export async function acquireRepository(
   source: string,
   provider: 'github' | 'gitlab' | 'url' | 'local',
@@ -298,8 +310,8 @@ export async function acquireRepository(
   const git: SimpleGit = simpleGit({ baseDir: destinationWorkspace, unsafe: { allowUnsafeEditor: true } });
 
   if (provider === 'local') {
-    const canonicalPath = validateLocalPath(source);
-    
+    const canonicalPath = await assertLocalPathAllowed(validateLocalPath(source));
+
     // Check path existence with user-friendly messages
     let stats;
     try {
@@ -373,6 +385,7 @@ export async function acquireRepository(
         const base = path.basename(src);
         return (
           base !== '.git' &&
+          base !== '.data' &&
           base !== 'node_modules' &&
           base !== '.next' &&
           base !== 'dist' &&
@@ -413,7 +426,7 @@ export async function acquireRepository(
 
       try {
         const log = await localGit.log({ maxCount: 1 });
-        const latestAny = log.latest as any;
+        const latestAny = log.latest as { hash: string; parents?: string[] } | null;
         if (latestAny) {
           commitSha = latestAny.hash;
           if (latestAny.parents && latestAny.parents.length > 0) {
@@ -466,16 +479,20 @@ export async function acquireRepository(
       }
     }
 
-    // Safety check on cloneUrl scheme
-    if (!cloneUrl.startsWith('https://') && !cloneUrl.startsWith('http://') && !cloneUrl.startsWith('git@')) {
-      throw new Error(`Unsupported or unsafe repository URL scheme: "${cloneUrl}". Please use an HTTPS repository URL.`);
-    }
+    await assertPublicGitUrl(cloneUrl);
 
-    const hostGit = simpleGit({ unsafe: { allowUnsafeEditor: true } }).env('GIT_TERMINAL_PROMPT', '0');
+    // The timeout kills a clone that stops producing output.
+    const hostGit = simpleGit({ timeout: { block: CLONE_IDLE_TIMEOUT_MS }, unsafe: { allowUnsafeEditor: true } }).env('GIT_TERMINAL_PROMPT', '0');
     try {
-      await hostGit.clone(cloneUrl, destinationWorkspace, ['--depth', '1', '--single-branch', '--no-tags', ...(wantedBranch ? ['--branch', wantedBranch] : [])]);
-    } catch (gitErr: any) {
-      const msg = gitErr.message || '';
+      await hostGit.clone(cloneUrl, destinationWorkspace, [
+        '--depth', '1', '--single-branch', '--no-tags', '--progress',
+        // No redirects to unchecked hosts, and no symlinks that could point at server files.
+        '--config', 'http.followRedirects=false',
+        '--config', 'core.symlinks=false',
+        ...(wantedBranch ? ['--branch', wantedBranch] : []),
+      ]);
+    } catch (gitErr) {
+      const msg = (gitErr as NodeJS.ErrnoException).message || '';
       if (wantedBranch && /Remote branch .* not found/i.test(msg)) {
         throw new Error(`Branch "${wantedBranch}" was not found in "${source}". Check the spelling, or leave the branch blank to use the default branch.`);
       }
@@ -490,6 +507,10 @@ export async function acquireRepository(
         );
       }
       throw new Error(`Failed to clone repository "${source}": ${msg}`);
+    }
+
+    if ((await directorySize(destinationWorkspace)) > config.maxRepositorySizeMb * 1024 * 1024) {
+      throw new Error(`Repository "${source}" is larger than the ${config.maxRepositorySizeMb} MB limit.`);
     }
 
     const workspaceGit = simpleGit({ baseDir: destinationWorkspace, unsafe: { allowUnsafeEditor: true } });
@@ -509,7 +530,7 @@ export async function acquireRepository(
     let commitSha = requestedCommitSha || 'unknown';
     let parentSha: string | undefined = undefined;
 
-    const latestAny = log.latest as any;
+    const latestAny = log.latest as { hash: string; parents?: string[] } | null;
     if (latestAny) {
       commitSha = latestAny.hash;
       if (latestAny.parents && latestAny.parents.length > 0) {

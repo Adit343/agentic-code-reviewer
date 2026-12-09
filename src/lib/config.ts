@@ -14,14 +14,14 @@ export interface AppConfig {
   isMockLlm: boolean;
 }
 
-const key = process.env.GEMINI_API_KEY || process.env.NEXT_PUBLIC_GEMINI_API_KEY || '';
+const key = process.env.GEMINI_API_KEY || '';
 // Only check that key is present and non-trivially long — Gemini keys have various prefixes
 const isValidKey = key.trim().length > 10;
 
 export const config: AppConfig = {
   geminiApiKey: key,
-  geminiModel: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
-  geminiChatModel: process.env.GEMINI_CHAT_MODEL || 'gemini-3.8-flash',
+  geminiModel: process.env.GEMINI_MODEL || 'gemini-4-hydrogen',
+  geminiChatModel: process.env.GEMINI_CHAT_MODEL || 'gemini-4-hydrogen',
   geminiEmbeddingModel: process.env.GEMINI_EMBEDDING_MODEL || 'gemini-embedding-001',
   mongodbUri: process.env.MONGODB_URI || 'mongodb://localhost:27017/agentic_code_reviewer',
   redisUrl: process.env.REDIS_URL || 'redis://localhost:6379',

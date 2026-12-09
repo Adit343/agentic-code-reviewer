@@ -7,6 +7,7 @@ import { deterministicFix } from '@/services/fixes/deterministic';
 import { storage } from '@/lib/storage';
 import { parseLLMJsonArray } from './optimizationAgent';
 import { askModel } from './modelClient';
+import { isSensitiveFile, redactReversible } from '@/lib/redact';
 
 const FINDINGS_PER_CALL = 10;
 const CONCURRENCY = 8;
@@ -90,7 +91,9 @@ async function acceptFix(finding: Finding, file: SnapshotFile, fix: FindingFix):
 }
 
 async function generateFixesForChunk(file: SnapshotFile, findings: Finding[]): Promise<void> {
-  const raw = await askModel(buildPrompt(file, findings));
+  if (isSensitiveFile(file.relativePath)) return;
+  const { text: prompt, restore } = redactReversible(buildPrompt(file, findings));
+  const raw = await askModel(prompt);
   const byId = new Map(findings.map((f) => [f.id, f]));
 
   for (const item of parseLLMJsonArray(raw)) {
@@ -98,8 +101,8 @@ async function generateFixesForChunk(file: SnapshotFile, findings: Finding[]): P
     if (!finding || finding.fix) continue;
     if (typeof item.old_text !== 'string' || typeof item.new_text !== 'string') continue;
     await acceptFix(finding, file, {
-      old_text: item.old_text,
-      new_text: item.new_text,
+      old_text: restore(item.old_text),
+      new_text: restore(item.new_text),
       note: typeof item.note === 'string' ? item.note : undefined,
     });
   }
@@ -166,8 +169,8 @@ export async function generateFixes(
     for (let next = queue.shift(); next && !outOfTime; next = queue.shift()) {
       try {
         await generateFixesForChunk(next.file, next.chunk);
-      } catch (err: any) {
-        console.warn(`[FixAgent] Could not generate fixes for ${next.file.relativePath}: ${String(err?.message || err).slice(0, 120)}`);
+      } catch (err) {
+        console.warn(`[FixAgent] Could not generate fixes for ${next.file.relativePath}: ${String((err as NodeJS.ErrnoException)?.message || err).slice(0, 120)}`);
       }
       finish(next.chunk.length);
     }
@@ -200,12 +203,15 @@ export async function runFixGeneration(reviewId: string): Promise<void> {
   await storage.updateReview(reviewId, { fixGeneration: { status: 'running', total: 0, done: 0, generated: 0 } });
   try {
     await generateFixes(findings, snapshot.files, (p) => {
+      // Fixes are attached to the finding objects in place, so persist them as they arrive.
+      void storage.saveFindings(reviewId, findings);
       void storage.updateReview(reviewId, { fixGeneration: { status: 'running', ...p } });
     });
-  } catch (err: any) {
-    console.warn(`[FixAgent] Fix generation failed for ${reviewId}: ${err?.message || err}`);
+  } catch (err) {
+    console.warn(`[FixAgent] Fix generation failed for ${reviewId}: ${(err as NodeJS.ErrnoException)?.message || err}`);
   } finally {
     const generated = findings.filter((f) => f.fix).length;
+    await storage.saveFindings(reviewId, findings);
     await storage.updateReview(reviewId, {
       fixGeneration: { status: 'done', total: findings.length, done: findings.length, generated },
     });

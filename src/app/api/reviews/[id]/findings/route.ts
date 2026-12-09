@@ -35,13 +35,19 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
       return NextResponse.json({ error: 'findingId and status are required' }, { status: 400 });
     }
 
+    // The final results replace the preliminary ones, so a change made now would be lost.
+    const review = await storage.getReview(id);
+    if (review?.preliminary && !['completed', 'failed', 'cancelled'].includes(review.status)) {
+      return NextResponse.json({ error: 'Wait for the review to finish before changing a finding.' }, { status: 409 });
+    }
+
     const updated = await storage.updateFindingStatus(id, findingId, status);
     if (!updated) {
       return NextResponse.json({ error: 'Finding not found' }, { status: 404 });
     }
 
     return NextResponse.json(updated);
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+  } catch (err) {
+    return NextResponse.json({ error: (err as NodeJS.ErrnoException).message }, { status: 500 });
   }
 }

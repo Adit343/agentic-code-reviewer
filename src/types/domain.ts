@@ -96,6 +96,8 @@ export interface Review {
   progressPercent: number;
   currentPhase: string;
   summary?: ReviewSummary;
+  /** The findings shown are rule-check results that the model has not reviewed yet. */
+  preliminary?: boolean;
   toolVersions: Record<string, string>;
   createdAt: string;
   updatedAt: string;

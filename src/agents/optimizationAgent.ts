@@ -1,10 +1,31 @@
+import { candidateModels as modelsToTry } from './modelClient';
+import { isSensitiveFile, redactReversible } from '@/lib/redact';
 import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import { config } from '@/lib/config';
 import { OptimizationSuggestion, OptimizationCategory, OptimizationPriority } from '@/types/domain';
 import { SnapshotFile } from '@/services/repository/snapshot';
 import { v4 as uuidv4 } from 'uuid';
 
-export function parseLLMJsonArray(raw: string): any[] {
+/** An item of a model's JSON answer. Untrusted: callers check the fields they use. */
+export interface LlmItem {
+  id?: string;
+  file?: string;
+  start_line?: number;
+  end_line?: number;
+  category?: OptimizationSuggestion['category'];
+  priority?: OptimizationSuggestion['priority'];
+  title?: string;
+  explanation?: string;
+  improvement?: string;
+  before_code?: string;
+  after_code?: string;
+  estimated_impact?: string;
+  old_text?: string;
+  new_text?: string;
+  note?: string;
+}
+
+export function parseLLMJsonArray(raw: string): LlmItem[] {
   let cleaned = raw.trim();
   // Strip ```json ... ``` or ``` ... ```
   cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '');
@@ -28,7 +49,7 @@ export function parseLLMJsonArray(raw: string): any[] {
 async function runComprehensiveOptimizationPass(
   candidateModels: string[],
   fileContext: string
-): Promise<any[]> {
+): Promise<LlmItem[]> {
   const prompt = `You are a world-class code reviewer and optimization expert.
 Analyze the provided source code files and find genuine, high-impact optimizations across:
 1. Performance (inefficient loops, unnecessary memory allocations, redundant array passes, blocking operations, missing memoization)
@@ -68,7 +89,11 @@ Return ONLY a raw JSON array (no markdown fences, no explanation text before or 
 
 Return ONLY the JSON array. If no genuine issues found, return [].`;
 
-  let lastErr: any = null;
+  const { text: safePrompt, restore } = redactReversible(prompt);
+  const restoreFields = (item: LlmItem) =>
+    item && { ...item, before_code: restore(String(item.before_code ?? '')), after_code: restore(String(item.after_code ?? '')) };
+
+  let lastErr: Error | null = null;
   for (const modelName of candidateModels) {
     try {
       const model = new ChatGoogleGenerativeAI({
@@ -78,28 +103,28 @@ Return ONLY the JSON array. If no genuine issues found, return [].`;
       });
 
       console.log(`[Optimizer] Running optimization analysis with model: ${modelName}`);
-      const response = await model.invoke(prompt);
+      const response = await model.invoke(safePrompt);
       const content = typeof response.content === 'string'
         ? response.content
-        : (response.content as any[]).map(c => c.text || '').join('');
+        : (response.content as { text?: string }[]).map(c => c.text || '').join('');
 
-      const parsed = parseLLMJsonArray(content);
+      const parsed = parseLLMJsonArray(content).map(restoreFields);
       console.log(`[Optimizer] Model ${modelName} returned ${parsed.length} raw suggestions`);
       return parsed;
-    } catch (err: any) {
-      lastErr = err;
-      const isRetryable = err?.message?.includes('404') ||
-        err?.message?.includes('not found') ||
-        err?.message?.includes('ModelService') ||
-        err?.message?.includes('no longer available') ||
-        err?.message?.includes('429') ||
-        err?.message?.includes('Quota');
+    } catch (err) {
+      lastErr = err as Error;
+      const isRetryable = (err as NodeJS.ErrnoException)?.message?.includes('404') ||
+        (err as NodeJS.ErrnoException)?.message?.includes('not found') ||
+        (err as NodeJS.ErrnoException)?.message?.includes('ModelService') ||
+        (err as NodeJS.ErrnoException)?.message?.includes('no longer available') ||
+        (err as NodeJS.ErrnoException)?.message?.includes('429') ||
+        (err as NodeJS.ErrnoException)?.message?.includes('Quota');
 
       if (isRetryable) {
-        console.warn(`[Optimizer] Model ${modelName} unavailable (${err?.message?.slice(0, 80)}), checking next fallback...`);
+        console.warn(`[Optimizer] Model ${modelName} unavailable (${(err as NodeJS.ErrnoException)?.message?.slice(0, 80)}), checking next fallback...`);
         continue;
       }
-      console.error(`[Optimizer] Model ${modelName} failed:`, err?.message || err);
+      console.error(`[Optimizer] Model ${modelName} failed:`, (err as NodeJS.ErrnoException)?.message || err);
       throw err;
     }
   }
@@ -115,7 +140,7 @@ Return ONLY the JSON array. If no genuine issues found, return [].`;
 }
 
 function validateAndAnchorSuggestion(
-  item: any,
+  item: LlmItem,
   filesMap: Map<string, SnapshotFile>
 ): OptimizationSuggestion | null {
   if (!item || !item.file || !item.before_code) return null;
@@ -214,6 +239,7 @@ export async function runOptimizationAgent(files: SnapshotFile[]): Promise<Optim
   // Filter out non-code binary or asset files
   const codeFiles = files.filter(f => {
     const ext = f.relativePath.toLowerCase();
+    if (isSensitiveFile(f.relativePath)) return false;
     return !ext.match(/\.(png|jpe?g|gif|svg|ico|webp|woff2?|eot|ttf|otf|pdf|lock|map)$/i);
   });
 
@@ -228,15 +254,7 @@ export async function runOptimizationAgent(files: SnapshotFile[]): Promise<Optim
 
   console.log(`[Optimizer] Running live LLM optimization on ${codeFiles.length} files`);
 
-  const candidateModels = Array.from(new Set([
-    config.geminiModel,
-    'gemini-3.8-flash',
-    'gemini-3.5-flash',
-    'gemini-flash-lite-latest',
-    'gemini-3.5-flash-lite',
-    'gemini-3.1-flash-lite',
-    config.geminiChatModel,
-  ])).filter(Boolean);
+  const candidateModels = modelsToTry();
 
   const fileContext = codeFiles.map(f => {
     const numbered = f.content.split('\n').map((line, idx) => `${idx + 1} | ${line}`).join('\n');

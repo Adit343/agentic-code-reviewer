@@ -6,6 +6,7 @@ const DEFAULT_EXCLUDED_PATTERNS = [
   'node_modules',
   '.git',
   '.next',
+  '.data',
   'dist',
   'build',
   'coverage',

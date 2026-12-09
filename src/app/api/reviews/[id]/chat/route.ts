@@ -1,6 +1,8 @@
+import { candidateModels as modelsToTry } from '@/agents/modelClient';
 import { NextRequest, NextResponse } from 'next/server';
 import { ChatGoogleGenerativeAI } from '@langchain/google-genai';
 import { config } from '@/lib/config';
+import { limit } from '@/lib/rateLimit';
 import { storage } from '@/lib/storage';
 import { retrieveChunks } from '@/services/rag/ragIndex';
 import { buildSystemPrompt, chatRequestSchema } from '@/services/rag/chatContext';
@@ -11,6 +13,8 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  const limited = limit('chat');
+  if (limited) return limited;
   try {
     const body = chatRequestSchema.safeParse(await request.json().catch(() => null));
     if (!body.success) {
@@ -78,7 +82,7 @@ export async function POST(
           `- **Total Findings**: **${findings.length}**\n` +
           `- **Files Scanned**: **${review.summary?.filesAffected || snapshot?.files.length || 0}**\n\n` +
           `Key issues identified include ${findings.slice(0, 2).map(f => `\`${f.title}\``).join(' and ') || 'no major defects'}.\n\n` +
-          `*(Note: Add a valid Gemini API key in your \`.env.local\` file to connect to live Gemini 3.6 Flash).*`;
+          `*(Note: Add a valid Gemini API key in your \`.env.local\` file to connect to the live Gemini model).*`;
       }
 
       const stream = new ReadableStream({
@@ -90,15 +94,7 @@ export async function POST(
       return new Response(stream, { headers: { 'Content-Type': 'text/plain; charset=utf-8' } });
     }
 
-    const candidateModels = Array.from(new Set([
-      config.geminiChatModel,
-      config.geminiModel,
-      'gemini-3.8-flash',
-      'gemini-3.5-flash',
-      'gemini-flash-lite-latest',
-      'gemini-3.5-flash-lite',
-      'gemini-3.1-flash-lite',
-    ])).filter(Boolean);
+    const candidateModels = modelsToTry(config.geminiChatModel);
 
     const startedAt = Date.now();
     const retrieval = snapshot?.files.length

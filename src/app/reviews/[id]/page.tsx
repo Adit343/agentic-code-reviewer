@@ -178,8 +178,8 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
       if (!res.ok) throw new Error(data.error || 'Could not cancel the review');
       toast.info('Review cancelled');
       await fetchReviewData();
-    } catch (err: any) {
-      toast.error(err.message || 'Could not cancel the review');
+    } catch (err) {
+      toast.error((err as NodeJS.ErrnoException).message || 'Could not cancel the review');
     } finally {
       setIsCancelling(false);
     }
@@ -203,8 +203,8 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
       if (!res.ok) throw new Error(data.error || 'Could not start a new review');
       toast.success('New review started on the same repository');
       router.push(`/reviews/${data.id}`);
-    } catch (err: any) {
-      toast.error(err.message || 'Could not start a new review');
+    } catch (err) {
+      toast.error((err as NodeJS.ErrnoException).message || 'Could not start a new review');
       setIsRerunning(false);
     }
   }
@@ -556,6 +556,16 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
             </div>
           </div>
 
+          {review?.preliminary && filteredFindings.length > 0 && (
+            <div className="flex items-center gap-3 rounded-lg border border-amber-500/40 bg-amber-500/10 px-4 py-3 text-sm text-zinc-200" role="status">
+              {isPipelineActive && <Loader2 className="h-4 w-4 shrink-0 animate-spin" aria-hidden />}
+              <span>
+                {isPipelineActive
+                  ? 'Early results from rule checks, not yet verified. The AI review is still running and may add or remove findings.'
+                  : 'These are unverified rule-check results: the AI review did not finish.'}
+              </span>
+            </div>
+          )}
           {review?.status === 'completed' && fixGen?.status === 'running' && (
             <div className="flex items-center gap-3 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-3 text-sm text-zinc-300">
               <Loader2 className="h-4 w-4 animate-spin shrink-0" />
@@ -586,7 +596,7 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
                 <p className="min-w-0 truncate text-sm text-zinc-300">
                   {review?.currentPhase || 'Starting review…'}
                 </p>
-                <span className="ml-auto hidden shrink-0 text-xs text-zinc-500 sm:inline">Findings appear as they are verified</span>
+                <span className="ml-auto hidden shrink-0 text-xs text-zinc-500 sm:inline">Rule-check results appear first</span>
               </div>
               <div className="divide-y divide-zinc-800" aria-hidden>
                 {[0, 1, 2, 3].map((i) => (
@@ -832,6 +842,7 @@ export default function ReviewDetailPage({ params }: { params: Promise<{ id: str
 
       <FindingDetailModal
         finding={selectedFinding}
+        statusLocked={!!review?.preliminary && isPipelineActive}
         reviewId={reviewId}
         onClose={() => setSelectedFinding(null)}
         onStatusChange={handleStatusChange}

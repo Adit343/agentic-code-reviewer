@@ -1,10 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { limit } from '@/lib/rateLimit';
 import { storage } from '@/lib/storage';
 import { runFixGeneration } from '@/agents/fixAgent';
 
 // Starts (or retries) background fix generation for findings that don't have a fix yet.
 export async function POST(_req: NextRequest, { params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
+  const limited = limit('fixes');
+  if (limited) return limited;
   const review = await storage.getReview(id);
   if (!review) return NextResponse.json({ error: 'Review not found' }, { status: 404 });
   if (review.status !== 'completed') return NextResponse.json({ error: 'Review is not complete yet.' }, { status: 409 });

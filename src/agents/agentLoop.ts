@@ -3,16 +3,19 @@ import type { StructuredToolInterface } from '@langchain/core/tools';
 import { END, MessagesAnnotation, START, StateGraph } from '@langchain/langgraph';
 import { ToolNode } from '@langchain/langgraph/prebuilt';
 import { candidateModels, createChatModel, isModelUnavailable, withTimeout } from './modelClient';
+import { coolDown, healthyFirst, isStalledOrExhausted } from './modelHealth';
 
 const RETRY_DELAYS_MS = [4_000, 12_000];
 const CALL_TIMEOUT_MS = 60_000;
 const TRANSIENT = /429|quota|rate.?limit|resource.?exhausted|503|overloaded|unavailable|fetch failed|timed out|ECONNRESET/i;
 
-async function withRetries<T>(fn: () => Promise<T>): Promise<T> {
+/** With another model still to try, a stall or quota error moves on at once instead of retrying. */
+async function withRetries<T>(fn: () => Promise<T>, hasFallback: boolean): Promise<T> {
   for (let attempt = 0; ; attempt++) {
     try {
       return await fn();
     } catch (err) {
+      if (hasFallback && isStalledOrExhausted(err)) throw err;
       if (attempt >= RETRY_DELAYS_MS.length || !TRANSIENT.test(String((err as Error)?.message || err))) throw err;
       await new Promise((r) => setTimeout(r, RETRY_DELAYS_MS[attempt]));
     }
@@ -37,7 +40,7 @@ export interface ToolAgentOptions {
  *
  *   START -> agent <-> tools -> END
  */
-async function runOnModel(modelName: string, o: ToolAgentOptions): Promise<void> {
+async function runOnModel(modelName: string, o: ToolAgentOptions, hasFallback: boolean): Promise<void> {
   let turns = 0;
 
   // Retries are handled by withRetries, so the SDK's own are kept to a minimum.
@@ -53,7 +56,7 @@ async function runOnModel(modelName: string, o: ToolAgentOptions): Promise<void>
     // Force a report after prose, or on the last turn.
     const model = repliedInProse || turns >= o.maxTurns ? reportOnly : anyTool;
 
-    const reply = await withRetries(() => withTimeout(model.invoke([...messages, ...nudge]), CALL_TIMEOUT_MS));
+    const reply = await withRetries(() => withTimeout(model.invoke([...messages, ...nudge]), CALL_TIMEOUT_MS), hasFallback);
     for (const call of reply.tool_calls ?? []) o.onToolCall?.(call.name, call.args);
     return { messages: [...nudge, reply] };
   };
@@ -84,12 +87,14 @@ async function runOnModel(modelName: string, o: ToolAgentOptions): Promise<void>
 /** Runs the agent, restarting on the next candidate model if one is unavailable, overloaded or hanging. */
 export async function runToolAgent(options: ToolAgentOptions): Promise<void> {
   let lastErr: unknown;
-  for (const modelName of candidateModels()) {
+  const models = healthyFirst(candidateModels());
+  for (const [i, modelName] of models.entries()) {
     try {
-      return await runOnModel(modelName, options);
+      return await runOnModel(modelName, options, i < models.length - 1);
     } catch (err) {
       const worthFallingBack = isModelUnavailable(err) || TRANSIENT.test(String((err as Error)?.message));
       if (options.shouldStop() || !worthFallingBack) throw err;
+      coolDown(modelName, err);
       lastErr = err;
     }
   }

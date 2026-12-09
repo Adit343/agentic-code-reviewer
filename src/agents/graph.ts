@@ -82,7 +82,7 @@ export async function executeReviewPipeline(
     // Tool set for agents (with preloaded snapshot files for 0ms in-memory reads and precomputed codeIndex)
     const tools = new AgentToolSet(workspace.path, allStatic, dependencyFindings, codeIndex, snapshot.files);
 
-    let state: ReviewState = {
+    const state: ReviewState = {
       reviewId,
       repositorySource,
       provider,
@@ -107,26 +107,25 @@ export async function executeReviewPipeline(
       },
     };
 
-    // Step 7: Run Specialized Agents in parallel
+    // Step 7: Rule checks finish in seconds and are shown at once; the discovery agent runs alongside.
     await storage.updateReview(reviewId, {
       status: 'agent_review',
-      progressPercent: 60,
-      currentPhase: 'Running rule checks while the discovery agent explores the code...',
+      progressPercent: 55,
+      currentPhase: 'Running rule checks...',
     });
 
-    const [secCandidates, bugCandidates, qualCandidates, depCandidates, discovered] = await raceCancel(signal, Promise.all([
+    const discovery = runDiscoveryAgent({ files: snapshot.files, diff: diffResult.rawDiff, changedFiles: diffResult.changedFilePaths, signal });
+
+    const [secCandidates, bugCandidates, qualCandidates, depCandidates] = await raceCancel(signal, Promise.all([
       runSecurityAgent(state, tools),
       runBugAgent(state, tools),
       runQualityAgent(state, tools),
       runDependencyAgent(state, tools),
-      runDiscoveryAgent({ files: snapshot.files, diff: diffResult.rawDiff, changedFiles: diffResult.changedFilePaths, signal }),
     ]));
-
-    const rawCandidates = [...secCandidates, ...bugCandidates, ...qualCandidates, ...depCandidates];
 
     // Deduplicate candidate findings by file + start_line + rule
     const deduplicatedMap = new Map<string, Finding>();
-    for (const f of rawCandidates) {
+    for (const f of [...secCandidates, ...bugCandidates, ...qualCandidates, ...depCandidates]) {
       // Flag if introduced by current commit diff
       if (diffResult.changedFilePaths.includes(f.file)) {
         f.introduced_by_commit = true;
@@ -136,27 +135,48 @@ export async function executeReviewPipeline(
         deduplicatedMap.set(key, f);
       }
     }
-    // Keep only what the discovery agent adds beyond the rule checks.
     const byRules = Array.from(deduplicatedMap.values());
+
+    // Stage 1 of verification: cheap rule-based counter-evidence.
+    const ruleResult = await raceCancel(signal, runVerificationAgent(byRules, tools));
+
+    // Publish copies, because the model review below goes on to change the originals.
+    const preliminary = ruleResult.verified.map((f) => ({ ...structuredClone(f), status: 'needs_review' as const }));
+    throwIfCancelled(signal);
+    await storage.saveFindings(reviewId, preliminary);
+    await storage.updateReview(reviewId, {
+      preliminary: true,
+      summary: computeReviewSummary(preliminary, codeIndex.files.length),
+      progressPercent: 60,
+      currentPhase: 'Discovery agent is exploring the code (up to 5 minutes)...',
+    });
+
+    // Keep only what the discovery agent adds beyond the rule checks.
+    const discovered = await raceCancel(signal, discovery);
     const novel = discovered.filter(
       (d) => !byRules.some((f) => f.file === d.file && f.category === d.category && d.start_line >= f.start_line && d.start_line <= f.end_line)
     );
     for (const f of novel) f.introduced_by_commit = diffResult.changedFilePaths.includes(f.file) || f.introduced_by_commit;
     state.candidateFindings = [...byRules, ...novel];
+    const novelResult = await raceCancel(signal, runVerificationAgent(novel, tools));
+    const toReview = [...ruleResult.verified, ...novelResult.verified];
 
-    // Step 8: Verification Agent
+    // Step 8: Stage 2, an agent investigates what is left.
     await storage.updateReview(reviewId, {
       status: 'verification',
       progressPercent: 80,
-      currentPhase: 'Agent is investigating candidate findings to filter false positives...',
+      currentPhase: `Checking ${toReview.length} candidate findings (up to 6 minutes)...`,
     });
 
-    // Stage 1: cheap rule-based counter-evidence. Stage 2: an agent investigates what is left.
-    const heuristicResult = await raceCancel(signal, runVerificationAgent(state.candidateFindings, tools));
-    const modelResult = await raceCancel(signal, runModelVerification(heuristicResult.verified, tools, snapshot.files, signal));
+    const modelResult = await raceCancel(signal, runModelVerification(toReview, tools, snapshot.files, signal, (done, total) => {
+      void storage.updateReview(reviewId, {
+        progressPercent: 80 + Math.floor((done / total) * 18),
+        currentPhase: `Checked ${done} of ${total} candidate findings...`,
+      });
+    }));
     throwIfCancelled(signal);
     state.verifiedFindings = modelResult.verified;
-    state.rejectedFindings = [...heuristicResult.rejected, ...modelResult.rejected];
+    state.rejectedFindings = [...ruleResult.rejected, ...novelResult.rejected, ...modelResult.rejected];
 
     // Compute Review Summary
     const summary = computeReviewSummary(state.verifiedFindings, codeIndex.files.length);
@@ -169,6 +189,7 @@ export async function executeReviewPipeline(
       status: 'completed',
       progressPercent: 100,
       currentPhase: 'Review completed successfully.',
+      preliminary: false,
       summary,
       completedAt: new Date().toISOString(),
     });
@@ -177,7 +198,7 @@ export async function executeReviewPipeline(
     void runFixGeneration(reviewId);
 
     return state;
-  } catch (err: any) {
+  } catch (err) {
     if (err instanceof ReviewCancelledError) {
       await storage.updateReview(reviewId, { status: 'cancelled', currentPhase: 'Cancelled by user.' });
       throw err;
@@ -186,8 +207,8 @@ export async function executeReviewPipeline(
     await storage.updateReview(reviewId, {
       status: 'failed',
       progressPercent: existing?.progressPercent || 10,
-      currentPhase: `Failed: ${err.message}`,
-      error: err.message,
+      currentPhase: `Failed: ${(err as NodeJS.ErrnoException).message}`,
+      error: (err as NodeJS.ErrnoException).message,
     });
     throw err;
   } finally {

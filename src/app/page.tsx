@@ -59,8 +59,8 @@ export default function DashboardPage() {
           : `Cleared ${data.removed} ${data.removed === 1 ? 'review' : 'reviews'}`
       );
       setReviews((prev) => prev.filter((r) => !['completed', 'failed', 'cancelled'].includes(r.status)));
-    } catch (err: any) {
-      toast.error(err.message || 'Could not clear the list');
+    } catch (err) {
+      toast.error((err as NodeJS.ErrnoException).message || 'Could not clear the list');
     } finally {
       setClearing(false);
     }

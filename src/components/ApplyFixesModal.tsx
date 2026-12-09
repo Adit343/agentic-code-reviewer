@@ -102,8 +102,8 @@ export function ApplyFixesModal({
       setTypeCheck(data.typeCheck || null);
       const applied = (data.outcomes as FixOutcome[]).filter((o) => o.status === 'applied').map((o) => o.findingId);
       if (applied.length > 0) onApplied(applied);
-    } catch (err: any) {
-      setError(err.message || 'Something went wrong');
+    } catch (err) {
+      setError((err as NodeJS.ErrnoException).message || 'Something went wrong');
     } finally {
       setBusy(null);
     }

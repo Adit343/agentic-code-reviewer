@@ -10,7 +10,7 @@ export interface DropdownOption {
   icon?: React.ReactNode;
 }
 
-export function CustomDropdown({
+export function CustomDropdown<T extends string | number>({
   options,
   value,
   onChange,
@@ -19,8 +19,8 @@ export function CustomDropdown({
   direction = 'down',
 }: {
   options: DropdownOption[];
-  value: string | number;
-  onChange: (value: any) => void;
+  value: T;
+  onChange(value: NoInfer<T>): void;
   placeholder?: string;
   className?: string;
   direction?: 'up' | 'down';
@@ -74,7 +74,7 @@ export function CustomDropdown({
                   key={String(opt.value)}
                   type="button"
                   onClick={() => {
-                    onChange(opt.value);
+                    onChange(opt.value as T);
                     setIsOpen(false);
                   }}
                   className={`flex w-full items-center justify-between rounded-md px-3.5 py-2.5 text-xs font-medium transition-all cursor-pointer ${

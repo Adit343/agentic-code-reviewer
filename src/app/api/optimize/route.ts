@@ -1,19 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { v4 as uuidv4 } from 'uuid';
+import { z } from 'zod';
+import { limit } from '@/lib/rateLimit';
 import { storage } from '@/lib/storage';
 import { validateRepositoryExistence } from '@/services/repository/acquisition';
 import { OptimizationReport } from '@/types/domain';
 
-export async function POST(request: NextRequest) {
-  try {
-    const { repositorySource, provider = 'github' } = await request.json() as {
-      repositorySource: string;
-      provider: 'github' | 'gitlab' | 'url' | 'local';
-    };
+const BodySchema = z.object({
+  repositorySource: z.string().trim().min(1, 'Repository source is required').max(2000),
+  provider: z.enum(['github', 'gitlab', 'url', 'local']).default('github'),
+});
 
-    if (!repositorySource?.trim()) {
-      return NextResponse.json({ error: 'Repository source is required' }, { status: 400 });
+export async function POST(request: NextRequest) {
+  const limited = limit('optimize');
+  if (limited) return limited;
+  try {
+    const body = BodySchema.safeParse(await request.json().catch(() => null));
+    if (!body.success) {
+      return NextResponse.json({ error: body.error.issues[0]?.message || 'Invalid request' }, { status: 400 });
     }
+    const { repositorySource, provider } = body.data;
 
     const searchParams = request.nextUrl.searchParams;
     const reviewId = searchParams.get('reviewId');
@@ -82,13 +88,13 @@ export async function POST(request: NextRequest) {
         } finally {
           await workspace.cleanup();
         }
-      } catch (err: any) {
-        storage.updateOptimization(id, { status: 'failed', error: err.message });
+      } catch (err) {
+        storage.updateOptimization(id, { status: 'failed', error: (err as NodeJS.ErrnoException).message });
       }
     });
 
     return NextResponse.json({ optimizationId: id });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+  } catch (err) {
+    return NextResponse.json({ error: (err as NodeJS.ErrnoException).message }, { status: 500 });
   }
 }

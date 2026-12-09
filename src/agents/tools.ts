@@ -80,8 +80,8 @@ export class AgentToolSet {
         content: sliced.map((l, i) => `${startLine + i}: ${l}`).join('\n'),
         totalLines,
       };
-    } catch (err: any) {
-      return { content: `Error reading file ${filePath}: ${err.message}`, totalLines: 0 };
+    } catch (err) {
+      return { content: `Error reading file ${filePath}: ${(err as NodeJS.ErrnoException).message}`, totalLines: 0 };
     }
   }
 

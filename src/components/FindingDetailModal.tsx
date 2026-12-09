@@ -11,12 +11,15 @@ export function FindingDetailModal({
   onClose,
   onStatusChange,
   onRequestFix,
+  statusLocked = false,
 }: {
   finding: Finding | null;
   reviewId: string;
   onClose: () => void;
   onStatusChange: (findingId: string, newStatus: Finding['status']) => void;
   onRequestFix?: (finding: Finding) => void;
+  /** True while the review is still running: the final results would overwrite a change. */
+  statusLocked?: boolean;
 }) {
   const [updating, setUpdating] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -149,7 +152,7 @@ export function FindingDetailModal({
             <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 p-4 space-y-2">
               <h4 className="text-xs font-medium text-zinc-400 flex items-center gap-2">
                 <AlertTriangle className="h-4 w-4 text-amber-400" />
-                What's wrong
+                What&apos;s wrong
               </h4>
               <p className="text-xs text-zinc-300 leading-relaxed">{finding.explanation}</p>
             </div>
@@ -215,9 +218,10 @@ export function FindingDetailModal({
             {(['confirmed', 'accepted', 'false_positive', 'fixed'] as Finding['status'][]).map((st) => (
               <button
                 key={st}
-                disabled={updating}
+                disabled={updating || statusLocked}
+                title={statusLocked ? 'Available when the review finishes' : undefined}
                 onClick={() => handleStatusUpdate(st)}
-                className={`rounded-md px-3.5 py-2 sm:py-1.5 text-xs font-medium capitalize border transition-all cursor-pointer ${
+                className={`rounded-md px-3.5 py-2 sm:py-1.5 text-xs font-medium capitalize border transition-all cursor-pointer disabled:cursor-not-allowed disabled:opacity-50 ${
                   finding.status === st
                     ? 'border-indigo-500 bg-indigo-500/20 text-indigo-300'
                     : 'border-zinc-800 bg-zinc-950 text-zinc-400 hover:border-zinc-700 hover:text-zinc-50'

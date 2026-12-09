@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { ShieldCheck } from 'lucide-react';
+import { LogOut, ShieldCheck } from 'lucide-react';
 import { useState, useEffect } from 'react';
 import { ThemeToggle } from './ThemeToggle';
 
@@ -23,6 +23,11 @@ export function Navbar() {
   }, []);
 
   const isActive = (href: string) => (href === '/' ? pathname === '/' || pathname.startsWith('/reviews') : pathname.startsWith(href));
+
+  async function signOut() {
+    await fetch('/api/auth/logout', { method: 'POST' });
+    window.location.assign('/login');
+  }
 
   return (
     <header className="sticky top-0 z-40 border-b border-zinc-800 bg-zinc-950">
@@ -56,6 +61,9 @@ export function Navbar() {
           <span className="hidden sm:inline">{healthy === null ? 'Checking…' : healthy ? 'Engine online' : 'Engine offline'}</span>
         </div>
         <ThemeToggle />
+        <button onClick={signOut} className="rounded-md p-2 text-zinc-400 hover:bg-zinc-900 hover:text-zinc-100" aria-label="Sign out" title="Sign out">
+          <LogOut className="h-4 w-4" aria-hidden />
+        </button>
         </div>
       </div>
     </header>

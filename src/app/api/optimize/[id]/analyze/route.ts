@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { limit } from '@/lib/rateLimit';
 import { storage } from '@/lib/storage';
 import { runOptimizationAgent } from '@/agents/optimizationAgent';
 import { OptimizationCategory } from '@/types/domain';
@@ -8,8 +9,13 @@ export async function POST(
   { params }: { params: Promise<{ id: string }> }
 ) {
   const { id } = await params;
+  const limited = limit('optimize');
+  if (limited) return limited;
   try {
-    const { selectedPaths = [] } = await request.json() as { selectedPaths: string[] };
+    const body = await request.json().catch(() => null);
+    const selectedPaths: string[] = Array.isArray(body?.selectedPaths)
+      ? body.selectedPaths.filter((p: unknown) => typeof p === 'string')
+      : [];
 
     const snapshot = storage.getRepoSnapshot(id);
     if (!snapshot) {
@@ -61,16 +67,16 @@ export async function POST(
           },
           completedAt: new Date().toISOString(),
         });
-      } catch (err: any) {
+      } catch (err) {
         storage.updateOptimization(id, {
           status: 'failed',
-          error: err.message || 'Optimization analysis failed',
+          error: (err as NodeJS.ErrnoException).message || 'Optimization analysis failed',
         });
       }
     });
 
     return NextResponse.json({ success: true, message: 'Optimization analysis started' });
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 });
+  } catch (err) {
+    return NextResponse.json({ error: (err as NodeJS.ErrnoException).message }, { status: 500 });
   }
 }
